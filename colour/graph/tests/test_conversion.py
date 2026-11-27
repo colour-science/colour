@@ -342,29 +342,11 @@ class TestConvert:
             for specification in CONVERSION_SPECIFICATIONS
         )
 
-        # *Meng (2015)* does not converge at float32.
-        nodes_Meng2015 = {
-            "cqs",
-            "cri",
-            "luminous efficacy",
-            "luminous efficiency",
-            "luminous flux",
-            "spectral distribution",
-        }
-
         XYZ = [0.20654008, 0.12197225, 0.05136952]
-        nodes = sorted(nx.descendants(graph, "cie xyz"))
-        for node in sorted(nodes_Meng2015.intersection(nodes)):
-            with pytest.raises(RuntimeError):
-                float64_bindings(
-                    lambda XYZ, node=node: convert(XYZ, "CIE XYZ", node), XYZ
-                )
-
         leaking = [
             node
-            for node in nodes
-            if node not in nodes_Meng2015
-            and float64_bindings(
+            for node in sorted(nx.descendants(graph, "cie xyz"))
+            if float64_bindings(
                 lambda XYZ, node=node: convert(XYZ, "CIE XYZ", node), XYZ
             )
         ]
