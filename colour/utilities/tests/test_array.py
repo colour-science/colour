@@ -30,6 +30,7 @@ if typing.TYPE_CHECKING:
         Annotated,
         Any,
         ArrayLike,
+        Callable,
         Domain1,
         Domain10,
         Domain100,
@@ -4483,6 +4484,15 @@ class TestInArray:
             [2, 1],
         )
 
+    @pytest.mark.xfail(reason="Computes float64 intermediates.", strict=True)
+    def test_float32_in_array(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.utilities.array.in_array`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert float64_bindings(in_array, [0.5, 0.6], [0.5, 0.7]) == 0
+
 
 class TestTstack:
     """
@@ -4742,6 +4752,14 @@ class TestRowAsDiagonal:
                 )
             finally:
                 xp.set_default_dtype(original_dtype)
+
+    def test_float32_row_as_diagonal(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.utilities.array.row_as_diagonal`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert float64_bindings(row_as_diagonal, [1, 2, 3]) == 0
 
 
 class TestOrient:

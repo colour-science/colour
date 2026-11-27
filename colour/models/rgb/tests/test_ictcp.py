@@ -5,11 +5,12 @@ from __future__ import annotations
 import typing
 
 if typing.TYPE_CHECKING:
-    from colour.hints import ModuleType
+    from colour.hints import Callable, ModuleType
 
 from itertools import product
 
 import numpy as np
+import pytest
 
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.models.rgb import ICtCp_to_RGB, ICtCp_to_XYZ, RGB_to_ICtCp, XYZ_to_ICtCp
@@ -150,6 +151,21 @@ class TestRGB_to_ICtCp:
         cases = np.array(list(set(product(cases, repeat=3))))
         RGB_to_ICtCp(cases)
 
+    @pytest.mark.xfail(reason="Computes float64 intermediates.", strict=True)
+    def test_float32_RGB_to_ICtCp(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.models.rgb.ictcp.RGB_to_ICtCp`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert (
+            float64_bindings(
+                lambda RGB: RGB_to_ICtCp(RGB, method="ITU-R BT.2100-2 HLG"),
+                [0.45, 0.30, 0.20],
+            )
+            == 0
+        )
+
 
 class TestICtCp_to_RGB:
     """
@@ -263,6 +279,21 @@ class TestICtCp_to_RGB:
         cases = [-1.0, 0.0, 1.0, -np.inf, np.inf, np.nan]
         cases = np.array(list(set(product(cases, repeat=3))))
         ICtCp_to_RGB(cases)
+
+    @pytest.mark.xfail(reason="Computes float64 intermediates.", strict=True)
+    def test_float32_ICtCp_to_RGB(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.models.rgb.ictcp.ICtCp_to_RGB`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert (
+            float64_bindings(
+                lambda ICtCp: ICtCp_to_RGB(ICtCp, method="ITU-R BT.2100-2 HLG"),
+                [0.07, 0.00, 0.04],
+            )
+            == 0
+        )
 
 
 class TestXYZ_to_ICtCp:

@@ -5,11 +5,12 @@ from __future__ import annotations
 import typing
 
 if typing.TYPE_CHECKING:
-    from colour.hints import ModuleType
+    from colour.hints import Callable, ModuleType
 
 from itertools import product
 
 import numpy as np
+import pytest
 
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.difference import delta_E_DIN99
@@ -240,3 +241,15 @@ class TestDelta_E_DIN99:
         cases = np.array(list(set(product(cases, repeat=3))))
         delta_E_DIN99(cases, cases)
         delta_E_DIN99(cases, cases, additional_data=True)
+
+    @pytest.mark.xfail(reason="Computes float64 intermediates.", strict=True)
+    def test_float32_delta_E_DIN99(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.difference.din99.delta_E_DIN99`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert (
+            float64_bindings(delta_E_DIN99, [60.25, 2.68, 7.92], [59.17, 2.82, 6.73])
+            == 0
+        )
