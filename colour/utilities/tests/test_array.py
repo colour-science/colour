@@ -4484,7 +4484,6 @@ class TestInArray:
             [2, 1],
         )
 
-    @pytest.mark.xfail(reason="Computes float64 intermediates.", strict=True)
     def test_float32_in_array(self, float64_bindings: Callable) -> None:
         """
         Test that :func:`colour.utilities.array.in_array`

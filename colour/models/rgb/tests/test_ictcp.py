@@ -10,7 +10,6 @@ if typing.TYPE_CHECKING:
 from itertools import product
 
 import numpy as np
-import pytest
 
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.models.rgb import ICtCp_to_RGB, ICtCp_to_XYZ, RGB_to_ICtCp, XYZ_to_ICtCp
@@ -151,7 +150,6 @@ class TestRGB_to_ICtCp:
         cases = np.array(list(set(product(cases, repeat=3))))
         RGB_to_ICtCp(cases)
 
-    @pytest.mark.xfail(reason="Computes float64 intermediates.", strict=True)
     def test_float32_RGB_to_ICtCp(self, float64_bindings: Callable) -> None:
         """
         Test that :func:`colour.models.rgb.ictcp.RGB_to_ICtCp`
@@ -280,7 +278,6 @@ class TestICtCp_to_RGB:
         cases = np.array(list(set(product(cases, repeat=3))))
         ICtCp_to_RGB(cases)
 
-    @pytest.mark.xfail(reason="Computes float64 intermediates.", strict=True)
     def test_float32_ICtCp_to_RGB(self, float64_bindings: Callable) -> None:
         """
         Test that :func:`colour.models.rgb.ictcp.ICtCp_to_RGB`

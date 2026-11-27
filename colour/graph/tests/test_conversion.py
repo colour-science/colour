@@ -369,4 +369,4 @@ class TestConvert:
             )
         ]
 
-        assert leaking == ["din99"]
+        assert leaking == []
