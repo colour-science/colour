@@ -243,6 +243,13 @@ class TestDelta_E_CIE1994:
             atol=max(TOLERANCE_ABSOLUTE_TESTS, hue_tolerance),
         )
 
+        first = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        second = xp_as_array([50.0, 2.0, 3.0], xp=xp)
+        for a, b in ((first, second), (second, first)):
+            hue = delta_E_CIE1994(a, b, additional_data=True).dH
+            assert hue is not None
+            xp_assert_close(hue, 0, rtol=0, atol=0)
+
     def test_n_dimensional_delta_E_CIE1994(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.difference.delta_e.delta_E_CIE1994` definition
@@ -336,7 +343,7 @@ class TestDelta_E_CIE1994:
         delta_E_CIE1994(cases, cases, additional_data=True)
 
     def test_delta_E_CIE1994_gradients(
-        self, xp: ModuleType, autodiff: Callable
+        self, xp: ModuleType, autodiff: Callable, float_dtype: type
     ) -> None:
         """Test gradient propagation to both colour inputs."""
 
@@ -347,6 +354,7 @@ class TestDelta_E_CIE1994:
                 [50.6, -0.11, 14.8],
             )
 
+        assert gradient_1.dtype == getattr(xp, np.dtype(float_dtype).name)
         assert xp.isfinite(gradient_1).all()
         assert xp.isfinite(gradient_2).all()
         assert xp.any(gradient_1 != 0)
@@ -354,7 +362,7 @@ class TestDelta_E_CIE1994:
 
         for additional_data in (False, True):
 
-            def distance(
+            def neutral_distance(
                 first: typing.Any,
                 second: typing.Any,
                 additional_data: bool = additional_data,
@@ -365,7 +373,7 @@ class TestDelta_E_CIE1994:
 
             with caching_enable(False):
                 _value, gradients, inputs = autodiff(
-                    distance,
+                    neutral_distance,
                     [[50.0, 0.0, 0.0], [48.0, -0.1, 12.0]],
                     [[60.0, 0.0, 0.0], [50.6, -0.11, 14.8]],
                 )
@@ -377,8 +385,8 @@ class TestDelta_E_CIE1994:
                     )
                 if xp.__name__.startswith("jax"):
                     jax = pytest.importorskip("jax")
-                    forward = jax.jacfwd(distance, argnums=(0, 1))(*inputs)
-                    reverse = jax.jacrev(distance, argnums=(0, 1))(*inputs)
+                    forward = jax.jacfwd(neutral_distance, argnums=(0, 1))(*inputs)
+                    reverse = jax.jacrev(neutral_distance, argnums=(0, 1))(*inputs)
                     for actual, expected in zip(forward, reverse, strict=True):
                         xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
 
@@ -395,6 +403,110 @@ class TestDelta_E_CIE1994:
                 ):
                     xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
                     xp_assert_close(actual, gradient, atol=TOLERANCE_ABSOLUTE_TESTS)
+
+        # Only matching rows use the zero first-order gradient convention.
+        for additional_data in (False, True):
+            for squared in (False, True):
+
+                def match_distance(
+                    a: typing.Any,
+                    b: typing.Any,
+                    additional_data: bool = additional_data,
+                    squared: bool = squared,
+                ) -> typing.Any:
+                    if additional_data:
+                        value = delta_E_CIE1994(a, b, additional_data=True).dE
+                    else:
+                        value = delta_E_CIE1994(a, b)
+                    assert value is not None
+                    return value**2 if squared else value
+
+                first = [
+                    [55.0, 12.0, -24.0],
+                    [50.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0],
+                    [100.0, 0.0, 0.0],
+                    [50.0, 1e-20, 2e-20],
+                    [50.0, 1e-40, 2e-40],
+                    [50.0, 1e-310, 2e-310],
+                    [np.inf, 0.0, 0.0],
+                    [48.0, -0.1, 12.0],
+                ]
+                second = [*first[:-1], [50.6, -0.11, 14.8]]
+                value, gradients, inputs = autodiff(
+                    match_distance, first, second, check=False
+                )
+                assert xp.all(value[:-2] == 0)
+                assert xp.isnan(value[-2])
+                for gradient, variable in zip(gradients, inputs, strict=True):
+                    assert gradient.dtype == variable.dtype
+                    assert gradient.device == variable.device
+                    assert xp.all(gradient[:-2] == 0)
+                    assert xp.all(xp.isnan(gradient[-2]))
+                    assert xp.all(xp.isfinite(gradient[-1]))
+                    assert xp.any(gradient[-1] != 0)
+
+        def squared_distance(a: typing.Any, b: typing.Any) -> typing.Any:
+            return delta_E_CIE1994(a, b) ** 2
+
+        autodiff(
+            squared_distance,
+            [[50.0, 1e-3, -2e-3], [55.0, 12.0, -24.0]],
+            [[51.0, 1.0, 1.0], [56.0, 13.0, -23.0]],
+        )
+
+        # A single neutral colour has no selected symmetric-gradient convention.
+        for component in ("dE", "dH"):
+
+            def component_value(
+                a: typing.Any, b: typing.Any, component: str = component
+            ) -> typing.Any:
+                return getattr(delta_E_CIE1994(a, b, additional_data=True), component)
+
+            value, gradients, _inputs = autodiff(
+                component_value,
+                [[50.0, 0.0, 0.0], [51.0, 1.0, 1.0]],
+                [[51.0, 1.0, 1.0], [50.0, 0.0, 0.0]],
+                check=False,
+            )
+            assert xp.all(xp.isfinite(value))
+            if component == "dH":
+                xp_assert_close(value, [0.0, 0.0], rtol=0, atol=0)
+            assert not xp.all(xp.isfinite(gradients[0][0, 1:]))
+            assert not xp.all(xp.isfinite(gradients[1][1, 1:]))
+
+        def hue(a: typing.Any, b: typing.Any) -> typing.Any:
+            return delta_E_CIE1994(a, b, additional_data=True).dH
+
+        value, gradients, _inputs = autodiff(
+            hue, [50.0, 11.0, 20.0], [60.0, 22.0, 40.0], check=False
+        )
+        xp_assert_close(value, 0.0)
+        for gradient in gradients:
+            assert xp.all(xp.isnan(gradient))
+
+    def test_delta_E_CIE1994_large_chroma(
+        self, xp: ModuleType, float_dtype: type
+    ) -> None:
+        """Keep the weighted hue finite when its unweighted square overflows."""
+        scale = 1e30 if float_dtype is np.float32 else 1e250
+        first = xp_as_array([30, scale, -2 * scale], dtype=float_dtype, xp=xp)
+        second = xp_as_array([80, -3 * scale, 1.5 * scale], dtype=float_dtype, xp=xp)
+        result = delta_E_CIE1994(first, second, additional_data=True)
+        assert result.dH is not None and result.dE is not None
+        xp_assert_close(result.dH, 154.91933384829668, rtol=2e-6)
+        xp_assert_close(result.dE, 163.16695986051667, rtol=2e-6)
+
+    def test_float32_delta_E_CIE1994(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.difference.delta_e.delta_E_CIE1994`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert (
+            float64_bindings(delta_E_CIE1994, [60.25, 2.68, 7.92], [59.17, 2.82, 6.73])
+            == 0
+        )
 
 
 class TestIntermediateAttributes_CIE2000:
@@ -516,6 +628,56 @@ class TestDelta_E_CIE2000:
             ],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
+
+        neutral = np.array([50.0, 0.0, 0.0])
+        blue = np.array([51.0, 0.0, -40.0])
+        direction = np.array([0.0, -0.5, -np.sqrt(3) / 2])
+        steps = np.array([1e-4, 1e-8, 1e-12])
+        baseline = delta_E_CIE2000(neutral, blue) ** 2
+        changes = np.array(
+            [
+                delta_E_CIE2000(neutral + step * direction, blue) ** 2 - baseline
+                for step in steps
+            ]
+        )
+        slopes = changes / steps
+        assert np.all(np.diff(np.abs(slopes)) > 0)
+        # Changes scale as sqrt(step), giving slopes proportional to 1/sqrt(step).
+        # Independent 80-decimal evaluation of this pair/direction gives the
+        # limiting coefficient of sqrt(step), not a finite ordinary derivative.
+        expected_sqrt_coefficient = -22.02204005385642
+        np.testing.assert_allclose(
+            changes / np.sqrt(steps),
+            expected_sqrt_coefficient,
+            rtol=0.02,
+        )
+
+        for perturb_first in (False, True):
+            first = xp_as_array([50.0, 0.0, 10.0], xp=xp)
+            second = xp_as_array([55.0, 0.0, -20.0], xp=xp)
+            steps = xp_as_array([1e-2, 1e-3, 1e-4], xp=xp)
+            direction = xp_as_array([0.0, 1.0, 0.0], xp=xp)
+            offsets = steps[:, None] * direction
+
+            if perturb_first:
+                lower = delta_E_CIE2000(first - offsets, second)
+                upper = delta_E_CIE2000(first + offsets, second)
+                upper_limit = 23.136136834010145
+            else:
+                lower = delta_E_CIE2000(first, second - offsets)
+                upper = delta_E_CIE2000(first, second + offsets)
+                upper_limit = 23.136127557147917
+
+            # Independent 80-decimal limits: mean hue 180 below, 360 or 0 above.
+            lower_limit = 24.43691076157017
+            xp_assert_close(lower[-1], lower_limit, atol=5e-5, rtol=0)
+            xp_assert_close(upper[-1], upper_limit, atol=5e-5, rtol=0)
+            xp_assert_close(
+                delta_E_CIE2000(first, second), lower_limit, atol=5e-5, rtol=0
+            )
+            jumps = lower - upper
+            xp_assert_close(jumps / jumps[-1], xp.ones_like(jumps), rtol=0.005)
+            assert bool(xp.all(jumps > 1))
 
     def test_n_dimensional_delta_E_CIE2000(self, xp: ModuleType) -> None:
         """
@@ -793,7 +955,7 @@ class TestDelta_E_CIE2000:
         )
 
     def test_delta_E_CIE2000_gradients(
-        self, xp: ModuleType, autodiff: Callable
+        self, xp: ModuleType, autodiff: Callable, float_dtype: type
     ) -> None:
         """Test gradient propagation to both colour inputs."""
 
@@ -810,9 +972,35 @@ class TestDelta_E_CIE2000:
         assert xp.any(gradient_1 != 0)
         assert xp.any(gradient_2 != 0)
 
+        # These float32 inputs differ by only a few representable steps.
+        # The reference differentiates the formula at the quantised inputs.
+        if float_dtype is np.float32:
+            _, near_gradients, _ = autodiff(
+                delta_E_CIE2000,
+                [55.0, 12.0, -24.0],
+                [55.00001, 12.00002, -24.00003],
+                check=False,
+            )
+            xp_assert_close(
+                near_gradients[0][1], -0.12410696814459222, rtol=5e-5, atol=0
+            )
+
+            def rotation(a: typing.Any, b: typing.Any) -> typing.Any:
+                return intermediate_attributes_CIE2000(a, b).R_T
+
+            _, rotation_gradients, _ = autodiff(
+                rotation,
+                [50.0, 1e-30, 2e-30],
+                [51.0, 3e-8, 4e-8],
+                check=False,
+            )
+            xp_assert_close(
+                rotation_gradients[0][1], 1.2671950986917224e-36, rtol=5e-5, atol=0
+            )
+
         for additional_data in (False, True):
 
-            def distance(
+            def neutral_distance(
                 first: typing.Any,
                 second: typing.Any,
                 additional_data: bool = additional_data,
@@ -823,7 +1011,7 @@ class TestDelta_E_CIE2000:
 
             with caching_enable(False):
                 _value, gradients, inputs = autodiff(
-                    distance,
+                    neutral_distance,
                     [[50.0, 0.0, 0.0], [48.0, -0.1, 12.0]],
                     [[60.0, 0.0, 0.0], [50.6, -0.11, 14.8]],
                 )
@@ -835,10 +1023,350 @@ class TestDelta_E_CIE2000:
                     )
                 if xp.__name__.startswith("jax"):
                     jax = pytest.importorskip("jax")
-                    forward = jax.jacfwd(distance, argnums=(0, 1))(*inputs)
-                    reverse = jax.jacrev(distance, argnums=(0, 1))(*inputs)
+                    forward = jax.jacfwd(neutral_distance, argnums=(0, 1))(*inputs)
+                    reverse = jax.jacrev(neutral_distance, argnums=(0, 1))(*inputs)
                     for actual, expected in zip(forward, reverse, strict=True):
                         xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+
+        # Only matching rows use the zero first-order gradient convention.
+        for additional_data in (False, True):
+            for squared in (False, True):
+
+                def match_distance(
+                    a: typing.Any,
+                    b: typing.Any,
+                    additional_data: bool = additional_data,
+                    squared: bool = squared,
+                ) -> typing.Any:
+                    if additional_data:
+                        value = delta_E_CIE2000(a, b, additional_data=True).dE
+                    else:
+                        value = delta_E_CIE2000(a, b)
+                    assert value is not None
+                    return value**2 if squared else value
+
+                first = [
+                    [55.0, 12.0, -24.0],
+                    [50.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0],
+                    [100.0, 0.0, 0.0],
+                    [50.0, 1e-20, 2e-20],
+                    [50.0, 1e-40, 2e-40],
+                    [50.0, 1e-310, 2e-310],
+                    [np.inf, 0.0, 0.0],
+                    [48.0, -0.1, 12.0],
+                ]
+                second = [*first[:-1], [50.6, -0.11, 14.8]]
+                value, gradients, inputs = autodiff(
+                    match_distance, first, second, check=False
+                )
+                assert xp.all(value[:-2] == 0)
+                assert xp.isnan(value[-2])
+                for gradient, variable in zip(gradients, inputs, strict=True):
+                    assert gradient.dtype == variable.dtype
+                    assert gradient.device == variable.device
+                    assert xp.all(gradient[:-2] == 0)
+                    assert xp.all(xp.isnan(gradient[-2]))
+                    assert xp.all(xp.isfinite(gradient[-1]))
+                    assert xp.any(gradient[-1] != 0)
+
+        def squared_distance(a: typing.Any, b: typing.Any) -> typing.Any:
+            return delta_E_CIE2000(a, b) ** 2
+
+        autodiff(
+            squared_distance,
+            [[50.0, 1e-3, -2e-3], [55.0, 12.0, -24.0]],
+            [[51.0, 1.0, 1.0], [56.0, 13.0, -23.0]],
+        )
+
+        # The fixture skips float64 on MPS; assert precision and device explicitly.
+        scale = 1e-13 if float_dtype is np.float32 else 1e-90
+        first = xp_as_array([50.0, scale, 2 * scale], dtype=float_dtype, xp=xp)
+        second = xp_as_array([51.0, 3 * scale, 4 * scale], dtype=float_dtype, xp=xp)
+        assert first.dtype == getattr(xp, np.dtype(float_dtype).name)
+        assert second.dtype == first.dtype
+        assert xp.all(first[1:] != 0)
+        assert first.device == xp_as_array([0.0], xp=xp).device
+        value, gradients, inputs = autodiff(delta_E_CIE2000, first, second, check=False)
+        assert value.dtype == first.dtype
+        assert value.device == first.device
+        weights = xp_as_array([2.25, 1.0], dtype=float_dtype, xp=xp)
+        expected = 2 * weights / value
+        xp_assert_close(gradients[0][1:] / scale, -expected, rtol=1e-5, atol=0)
+        xp_assert_close(gradients[1][1:] / scale, expected, rtol=1e-5, atol=0)
+        for gradient, variable in zip(gradients, inputs, strict=True):
+            assert gradient.dtype == variable.dtype
+            assert gradient.device == variable.device
+            assert xp.all(xp.isfinite(gradient))
+
+        # Compare rescaled chromatic derivatives with the near-neutral metric.
+        # Equal-lightness pairs also require a representable nonzero distance.
+        scales = (
+            (1e-13, 1e-20, 1e-30)
+            if float_dtype is np.float32
+            else (1e-90, 1e-160, 1e-250)
+        )
+        for scale in scales:
+            for lightness in (50.0, 51.0):
+                first = xp_as_array([50.0, scale, 2 * scale], dtype=float_dtype, xp=xp)
+                second = xp_as_array(
+                    [lightness, 3 * scale, 4 * scale], dtype=float_dtype, xp=xp
+                )
+                for additional_data in (False, True):
+
+                    def small_chroma_distance(
+                        a: typing.Any,
+                        b: typing.Any,
+                        additional_data: bool = additional_data,
+                    ) -> typing.Any:
+                        if additional_data:
+                            return delta_E_CIE2000(a, b, additional_data=True).dE
+                        return delta_E_CIE2000(a, b)
+
+                    value, gradients, inputs = autodiff(
+                        small_chroma_distance, first, second, check=False
+                    )
+                    # At these scales G rounds to 0.5 and chromatic weights
+                    # round to 1; the leading metric is diag(2.25, 1).
+                    expected_distance = (
+                        np.sqrt(13) * scale
+                        if lightness == 50
+                        else 1 / (1 + 0.015 * 0.5**2 / np.sqrt(20 + 0.5**2))
+                    )
+                    assert value > 0
+                    assert value.dtype == first.dtype
+                    assert value.device == first.device
+                    xp_assert_close(value, expected_distance, rtol=2e-6, atol=0)
+                    expected = (2 * scale / value) * weights
+                    for index, (gradient, variable) in enumerate(
+                        zip(gradients, inputs, strict=True)
+                    ):
+                        assert gradient.dtype == variable.dtype
+                        assert gradient.device == variable.device
+                        assert xp.all(xp.isfinite(gradient))
+                        xp_assert_close(
+                            gradient[1:],
+                            (-expected if index == 0 else expected),
+                            rtol=1e-5,
+                            atol=0,
+                        )
+
+        # Small-chroma, matching and ordinary rows share the same masked graph.
+        mixed_scale = 1e-20 if float_dtype is np.float32 else 1e-160
+        mixed_first = xp_as_array(
+            [
+                [50.0, mixed_scale, 2 * mixed_scale],
+                [50.0, mixed_scale, 2 * mixed_scale],
+                [48.0, -0.1, 12.0],
+            ],
+            dtype=float_dtype,
+            xp=xp,
+        )
+        mixed_second = xp_as_array(
+            [
+                [51.0, 3 * mixed_scale, 4 * mixed_scale],
+                [50.0, mixed_scale, 2 * mixed_scale],
+                [50.6, -0.11, 14.8],
+            ],
+            dtype=float_dtype,
+            xp=xp,
+        )
+        mixed_value, mixed_gradients, _inputs = autodiff(
+            delta_E_CIE2000, mixed_first, mixed_second, check=False
+        )
+        for index, gradient in enumerate(mixed_gradients):
+            assert xp.all(xp.isfinite(gradient[0]))
+            assert xp.all(xp.isfinite(gradient[2]))
+            expected = (2 * mixed_scale / mixed_value[0]) * weights
+            xp_assert_close(
+                gradient[0, 1:],
+                -expected if index == 0 else expected,
+                rtol=1e-5,
+                atol=0,
+            )
+            assert xp.all(gradient[1] == 0)
+            assert xp.any(gradient[2] != 0)
+
+        if xp.__name__.startswith("jax"):
+            jax = pytest.importorskip("jax")
+
+            def mixed_objective(a: typing.Any, b: typing.Any) -> typing.Any:
+                return xp.sum(delta_E_CIE2000(a, b))
+
+            compiled_gradients = jax.jit(jax.grad(mixed_objective, argnums=(0, 1)))(
+                mixed_first, mixed_second
+            )
+            for actual, expected in zip(
+                compiled_gradients, mixed_gradients, strict=True
+            ):
+                xp_assert_close(actual, expected, rtol=1e-5, atol=0)
+
+        # Tiny positive chroma uses the same convention at an exact match.
+        scale = 1e-20 if float_dtype is np.float32 else 1e-160
+        first = xp_as_array([50.0, scale, 2 * scale], dtype=float_dtype, xp=xp)
+        assert first.dtype == getattr(xp, np.dtype(float_dtype).name)
+        assert xp.all(first[1:] != 0)
+        for additional_data in (False, True):
+            for squared in (False, True):
+
+                def tiny_match(
+                    a: typing.Any,
+                    b: typing.Any,
+                    additional_data: bool = additional_data,
+                    squared: bool = squared,
+                ) -> typing.Any:
+                    if additional_data:
+                        value = delta_E_CIE2000(a, b, additional_data=True).dE
+                    else:
+                        value = delta_E_CIE2000(a, b)
+                    assert value is not None
+                    return value**2 if squared else value
+
+                value, gradients, inputs = autodiff(
+                    tiny_match, first, first, check=False
+                )
+                xp_assert_close(value, 0.0, rtol=0, atol=0)
+                assert value.dtype == first.dtype
+                assert value.device == first.device
+                for gradient, variable in zip(gradients, inputs, strict=True):
+                    assert gradient.dtype == variable.dtype
+                    assert gradient.device == variable.device
+                    assert xp.all(gradient == 0)
+
+        for additional_data in (False, True):
+            for squared in (False, True):
+
+                def branch_distance(
+                    a: typing.Any,
+                    b: typing.Any,
+                    additional_data: bool = additional_data,
+                    squared: bool = squared,
+                ) -> typing.Any:
+                    result: typing.Any = delta_E_CIE2000(
+                        a, b, additional_data=additional_data
+                    )
+                    value = result.dE if additional_data else result
+                    assert value is not None
+                    return value**2 if squared else value
+
+                first = xp_as_array([[50.0, 0.0, 10.0], [55.0, 0.0, -20.0]], xp=xp)
+                second = xp_as_array([[55.0, 0.0, -20.0], [50.0, 0.0, 10.0]], xp=xp)
+                direction = xp_as_array([0.0, 1.0, 0.0], xp=xp)
+                with caching_enable(False):
+                    value, gradients, _inputs = autodiff(
+                        branch_distance, first, second, check=False
+                    )
+                    assert bool(xp.all(xp.isfinite(value)))
+                    for gradient in gradients:
+                        assert bool(xp.all(xp.isnan(gradient)))
+
+                    crossing_slopes = xp.stack(
+                        [
+                            (
+                                branch_distance(first + step * direction, second)
+                                - branch_distance(first - step * direction, second)
+                            )
+                            / (2 * step)
+                            for step in (1e-2, 1e-3, 1e-4)
+                        ]
+                    )
+
+                # Across the jump, central differences diverge as 1 / step.
+                xp_assert_close(
+                    crossing_slopes[1:] / crossing_slopes[:-1],
+                    xp.full_like(crossing_slopes[1:], 10),
+                    rtol=0.005,
+                )
+
+        for additional_data in (False, True):
+            for squared in (False, True):
+
+                def near_branch_distance(
+                    a: typing.Any,
+                    b: typing.Any,
+                    additional_data: bool = additional_data,
+                    squared: bool = squared,
+                ) -> typing.Any:
+                    result: typing.Any = delta_E_CIE2000(
+                        a, b, additional_data=additional_data
+                    )
+                    value = result.dE if additional_data else result
+                    assert value is not None
+                    return value**2 if squared else value
+
+                with caching_enable(False):
+                    autodiff(
+                        near_branch_distance,
+                        [
+                            [50.0, -0.25, 10.0],
+                            [50.0, 0.25, 10.0],
+                            [55.0, -0.25, -20.0],
+                            [55.0, 0.25, -20.0],
+                        ],
+                        [
+                            [55.0, 0.0, -20.0],
+                            [55.0, 0.0, -20.0],
+                            [50.0, 0.0, 10.0],
+                            [50.0, 0.0, 10.0],
+                        ],
+                    )
+
+        for additional_data in (False, True):
+
+            def single_neutral_distance(
+                a: typing.Any, b: typing.Any, additional_data: bool = additional_data
+            ) -> typing.Any:
+                if additional_data:
+                    return delta_E_CIE2000(a, b, additional_data=True).dE
+
+                return delta_E_CIE2000(a, b)
+
+            with caching_enable(False):
+                value, gradients, _inputs = autodiff(
+                    single_neutral_distance,
+                    [[50.0, 0.0, 0.0], [50.0, -1.0, 2.0]],
+                    [[50.0, -1.0, 2.0], [50.0, 0.0, 0.0]],
+                    check=False,
+                )
+
+            # The forward values remain the published Sharma neutral-colour pair.
+            xp_assert_close(
+                value,
+                [2.3669, 2.3669],
+                atol=5e-4 if float_dtype is np.float32 else 5e-5,
+            )
+            assert not bool(xp.all(xp.isfinite(gradients[0][0, 1:])))
+            assert not bool(xp.all(xp.isfinite(gradients[1][1, 1:])))
+
+    def test_delta_E_CIE2000_near_opposite_hues(
+        self, xp: ModuleType, float_dtype: type
+    ) -> None:
+        """Resolve both sides when float32 angles round to 180 degrees apart."""
+        first = xp_as_array(
+            [[50, -1e-6, 10], [50, 0, 10], [50, 1e-6, 10]], dtype=float_dtype, xp=xp
+        )
+        second = xp_as_array([55, 0, -20], dtype=float_dtype, xp=xp)
+        xp_assert_close(
+            delta_E_CIE2000(first, second),
+            [24.436911, 24.436911, 23.1361366071],
+            rtol=1e-6,
+        )
+        # The positive offset places the mean hue just below 360 degrees.
+        # Rounding it onto the zero-degree branch would erase the rotation.
+        rotation = intermediate_attributes_CIE2000(first[2], second).R_T
+        assert rotation is not None
+        xp_assert_close(rotation, -3.29722856352078e-6, rtol=2e-5, atol=0)
+
+    def test_float32_delta_E_CIE2000(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.difference.delta_e.delta_E_CIE2000`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert (
+            float64_bindings(delta_E_CIE2000, [60.25, 2.68, 7.92], [59.17, 2.82, 6.73])
+            == 0
+        )
 
 
 class TestDelta_E_CMC:
@@ -932,6 +1460,21 @@ class TestDelta_E_CMC:
             0.003767617866617381,
             atol=max(TOLERANCE_ABSOLUTE_TESTS, hue_tolerance),
         )
+
+        first = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        second = xp_as_array([50.0, 2.0, 3.0], xp=xp)
+        for a, b in ((first, second), (second, first)):
+            hue = delta_E_CMC(a, b, additional_data=True).dH
+            assert hue is not None
+            xp_assert_close(hue, 0, rtol=0, atol=0)
+
+        for chroma_factor in (1e-12, 1.0, 1e12):
+            xp_assert_close(
+                delta_E_CMC(first, second, c=chroma_factor),
+                np.sqrt(13) / (chroma_factor * 0.638),
+                rtol=5e-6,
+                atol=0,
+            )
 
     def test_n_dimensional_delta_E_CMC(self, xp: ModuleType) -> None:
         """
@@ -1035,7 +1578,9 @@ class TestDelta_E_CMC:
         delta_E_CMC(cases, cases)
         delta_E_CMC(cases, cases, additional_data=True)
 
-    def test_delta_E_CMC_gradients(self, xp: ModuleType, autodiff: Callable) -> None:
+    def test_delta_E_CMC_gradients(
+        self, xp: ModuleType, autodiff: Callable, float_dtype: type
+    ) -> None:
         """Test gradient propagation to both colour inputs."""
 
         with caching_enable(False):
@@ -1052,7 +1597,7 @@ class TestDelta_E_CMC:
 
         for additional_data in (False, True):
 
-            def distance(
+            def neutral_distance(
                 first: typing.Any,
                 second: typing.Any,
                 additional_data: bool = additional_data,
@@ -1063,7 +1608,7 @@ class TestDelta_E_CMC:
 
             with caching_enable(False):
                 _value, gradients, inputs = autodiff(
-                    distance,
+                    neutral_distance,
                     [[50.0, 0.0, 0.0], [48.0, -0.1, 12.0]],
                     [[60.0, 0.0, 0.0], [50.6, -0.11, 14.8]],
                 )
@@ -1075,8 +1620,8 @@ class TestDelta_E_CMC:
                     )
                 if xp.__name__.startswith("jax"):
                     jax = pytest.importorskip("jax")
-                    forward = jax.jacfwd(distance, argnums=(0, 1))(*inputs)
-                    reverse = jax.jacrev(distance, argnums=(0, 1))(*inputs)
+                    forward = jax.jacfwd(neutral_distance, argnums=(0, 1))(*inputs)
+                    reverse = jax.jacrev(neutral_distance, argnums=(0, 1))(*inputs)
                     for actual, expected in zip(forward, reverse, strict=True):
                         xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
 
@@ -1093,6 +1638,117 @@ class TestDelta_E_CMC:
                 ):
                     xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
                     xp_assert_close(actual, gradient, atol=TOLERANCE_ABSOLUTE_TESTS)
+
+        # Only matching rows use the zero first-order gradient convention.
+        for additional_data in (False, True):
+            for squared in (False, True):
+
+                def match_distance(
+                    a: typing.Any,
+                    b: typing.Any,
+                    additional_data: bool = additional_data,
+                    squared: bool = squared,
+                ) -> typing.Any:
+                    if additional_data:
+                        value = delta_E_CMC(a, b, additional_data=True).dE
+                    else:
+                        value = delta_E_CMC(a, b)
+                    assert value is not None
+                    return value**2 if squared else value
+
+                first = [
+                    [55.0, 12.0, -24.0],
+                    [50.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0],
+                    [100.0, 0.0, 0.0],
+                    [50.0, 1e-20, 2e-20],
+                    [50.0, 1e-40, 2e-40],
+                    [50.0, 1e-310, 2e-310],
+                    [np.inf, 0.0, 0.0],
+                    [48.0, -0.1, 12.0],
+                ]
+                second = [*first[:-1], [50.6, -0.11, 14.8]]
+                value, gradients, inputs = autodiff(
+                    match_distance, first, second, check=False
+                )
+                assert xp.all(value[:-2] == 0)
+                assert xp.isnan(value[-2])
+                for gradient, variable in zip(gradients, inputs, strict=True):
+                    assert gradient.dtype == variable.dtype
+                    assert gradient.device == variable.device
+                    assert xp.all(gradient[:-2] == 0)
+                    assert xp.all(xp.isnan(gradient[-2]))
+                    assert xp.all(xp.isfinite(gradient[-1]))
+                    assert xp.any(gradient[-1] != 0)
+
+        def squared_distance(a: typing.Any, b: typing.Any) -> typing.Any:
+            return delta_E_CMC(a, b) ** 2
+
+        autodiff(
+            squared_distance,
+            [[50.0, 1e-3, -2e-3], [55.0, 12.0, -24.0]],
+            [[51.0, 1.0, 1.0], [56.0, 13.0, -23.0]],
+        )
+
+        # A single neutral colour has no selected symmetric-gradient convention.
+        for component in ("dE", "dH"):
+
+            def component_value(
+                a: typing.Any, b: typing.Any, component: str = component
+            ) -> typing.Any:
+                return getattr(delta_E_CMC(a, b, additional_data=True), component)
+
+            value, gradients, _inputs = autodiff(
+                component_value,
+                [[50.0, 0.0, 0.0], [51.0, 1.0, 1.0]],
+                [[51.0, 1.0, 1.0], [50.0, 0.0, 0.0]],
+                check=False,
+            )
+            assert xp.all(xp.isfinite(value))
+            if component == "dH":
+                xp_assert_close(value, [0.0, 0.0], rtol=0, atol=0)
+            assert not xp.all(xp.isfinite(gradients[0][0, 1:]))
+            assert not xp.all(xp.isfinite(gradients[1][1, 1:]))
+
+        def hue(a: typing.Any, b: typing.Any) -> typing.Any:
+            return delta_E_CMC(a, b, additional_data=True).dH
+
+        value, gradients, _inputs = autodiff(
+            hue, [50.0, 11.0, 20.0], [60.0, 22.0, 40.0], check=False
+        )
+        xp_assert_close(value, 0.0)
+        for gradient in gradients:
+            assert xp.all(xp.isnan(gradient))
+
+        # The fixture skips float64 on MPS; assert precision and device explicitly.
+        scale = 1e-13 if float_dtype is np.float32 else 1e-90
+        first = xp_as_array([50.0, scale, 2 * scale], dtype=float_dtype, xp=xp)
+        second = xp_as_array([51.0, 3 * scale, 4 * scale], dtype=float_dtype, xp=xp)
+        assert first.dtype == getattr(xp, np.dtype(float_dtype).name)
+        assert second.dtype == first.dtype
+        assert xp.all(first[1:] != 0)
+        assert first.device == xp_as_array([0.0], xp=xp).device
+        value, gradients, inputs = autodiff(delta_E_CMC, first, second, check=False)
+        assert value.dtype == first.dtype
+        assert value.device == first.device
+        weights = xp_as_array([1 / 0.638**2] * 2, dtype=float_dtype, xp=xp)
+        expected = 2 * weights / value
+        xp_assert_close(gradients[0][1:] / scale, -expected, rtol=1e-5, atol=0)
+        xp_assert_close(gradients[1][1:] / scale, expected, rtol=1e-5, atol=0)
+        for gradient, variable in zip(gradients, inputs, strict=True):
+            assert gradient.dtype == variable.dtype
+            assert gradient.device == variable.device
+            assert xp.all(xp.isfinite(gradient))
+
+    def test_float32_delta_E_CMC(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.difference.delta_e.delta_E_CMC`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert (
+            float64_bindings(delta_E_CMC, [60.25, 2.68, 7.92], [59.17, 2.82, 6.73]) == 0
+        )
 
 
 class TestDelta_E_ITP:
