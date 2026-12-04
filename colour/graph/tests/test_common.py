@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.graph import colourspace_model_to_reference
@@ -82,19 +81,10 @@ class TestColourspaceModelToReference:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
-    @pytest.mark.parametrize(
-        "model", list(COLOURSPACE_MODELS_DOMAIN_RANGE_SCALE_1_TO_REFERENCE)
-    )
-    def test_colourspace_model_to_reference_all_models(self, model: str) -> None:
-        """
-        Test :func:`colour.graph.common.colourspace_model_to_reference`
-        definition for all models.
-        """
-
-        value_1 = np.array([0.5, 0.5, 0.5])
-        xp_assert_close(
-            colourspace_model_to_reference(value_1, model),
-            value_1 * COLOURSPACE_MODELS_DOMAIN_RANGE_SCALE_1_TO_REFERENCE[model],
-            atol=TOLERANCE_ABSOLUTE_TESTS,
-            err_msg=f"Mismatch for model: {model}",
-        )
+        for model in COLOURSPACE_MODELS_DOMAIN_RANGE_SCALE_1_TO_REFERENCE:
+            xp_assert_close(
+                colourspace_model_to_reference(value_1, model),
+                value_1 * COLOURSPACE_MODELS_DOMAIN_RANGE_SCALE_1_TO_REFERENCE[model],
+                atol=TOLERANCE_ABSOLUTE_TESTS,
+                err_msg=f"Mismatch for model: {model}",
+            )

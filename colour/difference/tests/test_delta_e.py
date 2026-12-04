@@ -58,7 +58,6 @@ __all__ = [
     "TestDelta_E_ITP",
     "TestDelta_E_HyAB",
     "TestDelta_E_HyCH",
-    "TestDelta_E_Autodiff",
 ]
 
 
@@ -133,6 +132,23 @@ class TestDelta_E_CIE1976:
         Test :func:`colour.difference.delta_e.delta_E_CIE1976` definition nan
         support.
         """
+
+    def test_delta_E_CIE1976_gradients(
+        self, xp: ModuleType, autodiff: Callable
+    ) -> None:
+        """Test gradient propagation to both colour inputs."""
+
+        with caching_enable(False):
+            _delta_E, (gradient_1, gradient_2), _inputs = autodiff(
+                delta_E_CIE1976,
+                [48.0, -0.1, 12.0],
+                [50.6, -0.11, 14.8],
+            )
+
+        assert xp.isfinite(gradient_1).all()
+        assert xp.isfinite(gradient_2).all()
+        assert xp.any(gradient_1 != 0)
+        assert xp.any(gradient_2 != 0)
 
 
 class TestDelta_E_CIE1994:
@@ -318,6 +334,67 @@ class TestDelta_E_CIE1994:
         cases = np.array(list(set(product(cases, repeat=3))))
         delta_E_CIE1994(cases, cases)
         delta_E_CIE1994(cases, cases, additional_data=True)
+
+    def test_delta_E_CIE1994_gradients(
+        self, xp: ModuleType, autodiff: Callable
+    ) -> None:
+        """Test gradient propagation to both colour inputs."""
+
+        with caching_enable(False):
+            _delta_E, (gradient_1, gradient_2), _inputs = autodiff(
+                delta_E_CIE1994,
+                [48.0, -0.1, 12.0],
+                [50.6, -0.11, 14.8],
+            )
+
+        assert xp.isfinite(gradient_1).all()
+        assert xp.isfinite(gradient_2).all()
+        assert xp.any(gradient_1 != 0)
+        assert xp.any(gradient_2 != 0)
+
+        for additional_data in (False, True):
+
+            def distance(
+                first: typing.Any,
+                second: typing.Any,
+                additional_data: bool = additional_data,
+            ) -> typing.Any:
+                if additional_data:
+                    return delta_E_CIE1994(first, second, additional_data=True).dE
+                return delta_E_CIE1994(first, second)
+
+            with caching_enable(False):
+                _value, gradients, inputs = autodiff(
+                    distance,
+                    [[50.0, 0.0, 0.0], [48.0, -0.1, 12.0]],
+                    [[60.0, 0.0, 0.0], [50.6, -0.11, 14.8]],
+                )
+                for gradient in gradients:
+                    xp_assert_close(
+                        gradient[0, 1:],
+                        [0.0, 0.0],
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+                if xp.__name__.startswith("jax"):
+                    jax = pytest.importorskip("jax")
+                    forward = jax.jacfwd(distance, argnums=(0, 1))(*inputs)
+                    reverse = jax.jacrev(distance, argnums=(0, 1))(*inputs)
+                    for actual, expected in zip(forward, reverse, strict=True):
+                        xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+
+        with caching_enable(False):
+            _value, gradients, inputs = autodiff(
+                delta_E_CIE1994, [50.0, 10.0, 20.0], [60.0, 10.0, 20.0]
+            )
+            if xp.__name__.startswith("jax"):
+                jax = pytest.importorskip("jax")
+                forward = jax.jacfwd(delta_E_CIE1994, argnums=(0, 1))(*inputs)
+                reverse = jax.jacrev(delta_E_CIE1994, argnums=(0, 1))(*inputs)
+                for actual, expected, gradient in zip(
+                    forward, reverse, gradients, strict=True
+                ):
+                    xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                    xp_assert_close(actual, gradient, atol=TOLERANCE_ABSOLUTE_TESTS)
 
 
 class TestIntermediateAttributes_CIE2000:
@@ -715,6 +792,54 @@ class TestDelta_E_CIE2000:
             atol=max(TOLERANCE_ABSOLUTE_TESTS, 0.0001),
         )
 
+    def test_delta_E_CIE2000_gradients(
+        self, xp: ModuleType, autodiff: Callable
+    ) -> None:
+        """Test gradient propagation to both colour inputs."""
+
+        # Deep-copying intermediate tensors used to detach the graph.
+        with caching_enable(False):
+            _delta_E, (gradient_1, gradient_2), _inputs = autodiff(
+                delta_E_CIE2000,
+                [48.0, -0.1, 12.0],
+                [50.6, -0.11, 14.8],
+            )
+
+        assert xp.isfinite(gradient_1).all()
+        assert xp.isfinite(gradient_2).all()
+        assert xp.any(gradient_1 != 0)
+        assert xp.any(gradient_2 != 0)
+
+        for additional_data in (False, True):
+
+            def distance(
+                first: typing.Any,
+                second: typing.Any,
+                additional_data: bool = additional_data,
+            ) -> typing.Any:
+                if additional_data:
+                    return delta_E_CIE2000(first, second, additional_data=True).dE
+                return delta_E_CIE2000(first, second)
+
+            with caching_enable(False):
+                _value, gradients, inputs = autodiff(
+                    distance,
+                    [[50.0, 0.0, 0.0], [48.0, -0.1, 12.0]],
+                    [[60.0, 0.0, 0.0], [50.6, -0.11, 14.8]],
+                )
+                for gradient in gradients:
+                    xp_assert_close(
+                        gradient[0, 1:],
+                        [0.0, 0.0],
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+                if xp.__name__.startswith("jax"):
+                    jax = pytest.importorskip("jax")
+                    forward = jax.jacfwd(distance, argnums=(0, 1))(*inputs)
+                    reverse = jax.jacrev(distance, argnums=(0, 1))(*inputs)
+                    for actual, expected in zip(forward, reverse, strict=True):
+                        xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+
 
 class TestDelta_E_CMC:
     """
@@ -909,6 +1034,65 @@ class TestDelta_E_CMC:
         cases = np.array(list(set(product(cases, repeat=3))))
         delta_E_CMC(cases, cases)
         delta_E_CMC(cases, cases, additional_data=True)
+
+    def test_delta_E_CMC_gradients(self, xp: ModuleType, autodiff: Callable) -> None:
+        """Test gradient propagation to both colour inputs."""
+
+        with caching_enable(False):
+            _delta_E, (gradient_1, gradient_2), _inputs = autodiff(
+                delta_E_CMC,
+                [48.0, -0.1, 12.0],
+                [50.6, -0.11, 14.8],
+            )
+
+        assert xp.isfinite(gradient_1).all()
+        assert xp.isfinite(gradient_2).all()
+        assert xp.any(gradient_1 != 0)
+        assert xp.any(gradient_2 != 0)
+
+        for additional_data in (False, True):
+
+            def distance(
+                first: typing.Any,
+                second: typing.Any,
+                additional_data: bool = additional_data,
+            ) -> typing.Any:
+                if additional_data:
+                    return delta_E_CMC(first, second, additional_data=True).dE
+                return delta_E_CMC(first, second)
+
+            with caching_enable(False):
+                _value, gradients, inputs = autodiff(
+                    distance,
+                    [[50.0, 0.0, 0.0], [48.0, -0.1, 12.0]],
+                    [[60.0, 0.0, 0.0], [50.6, -0.11, 14.8]],
+                )
+                for gradient in gradients:
+                    xp_assert_close(
+                        gradient[0, 1:],
+                        [0.0, 0.0],
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+                if xp.__name__.startswith("jax"):
+                    jax = pytest.importorskip("jax")
+                    forward = jax.jacfwd(distance, argnums=(0, 1))(*inputs)
+                    reverse = jax.jacrev(distance, argnums=(0, 1))(*inputs)
+                    for actual, expected in zip(forward, reverse, strict=True):
+                        xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+
+        with caching_enable(False):
+            _value, gradients, inputs = autodiff(
+                delta_E_CMC, [50.0, 10.0, 20.0], [60.0, 10.0, 20.0]
+            )
+            if xp.__name__.startswith("jax"):
+                jax = pytest.importorskip("jax")
+                forward = jax.jacfwd(delta_E_CMC, argnums=(0, 1))(*inputs)
+                reverse = jax.jacrev(delta_E_CMC, argnums=(0, 1))(*inputs)
+                for actual, expected, gradient in zip(
+                    forward, reverse, gradients, strict=True
+                ):
+                    xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                    xp_assert_close(actual, gradient, atol=TOLERANCE_ABSOLUTE_TESTS)
 
 
 class TestDelta_E_ITP:
@@ -1131,6 +1315,21 @@ class TestDelta_E_ITP:
         delta_E_ITP(cases, cases)
         delta_E_ITP(cases, cases, additional_data=True)
 
+    def test_delta_E_ITP_gradients(self, xp: ModuleType, autodiff: Callable) -> None:
+        """Test gradient propagation to both colour inputs."""
+
+        with caching_enable(False):
+            _delta_E, (gradient_1, gradient_2), _inputs = autodiff(
+                delta_E_ITP,
+                [48.0, -0.1, 12.0],
+                [50.6, -0.11, 14.8],
+            )
+
+        assert xp.isfinite(gradient_1).all()
+        assert xp.isfinite(gradient_2).all()
+        assert xp.any(gradient_1 != 0)
+        assert xp.any(gradient_2 != 0)
+
 
 class TestDelta_E_HyAB:
     """
@@ -1284,6 +1483,21 @@ class TestDelta_E_HyAB:
         cases = np.array(list(set(product(cases, repeat=3))))
         delta_E_HyAB(cases, cases)
         delta_E_HyAB(cases, cases, additional_data=True)
+
+    def test_delta_E_HyAB_gradients(self, xp: ModuleType, autodiff: Callable) -> None:
+        """Test gradient propagation to both colour inputs."""
+
+        with caching_enable(False):
+            _delta_E, (gradient_1, gradient_2), _inputs = autodiff(
+                delta_E_HyAB,
+                [48.0, -0.1, 12.0],
+                [50.6, -0.11, 14.8],
+            )
+
+        assert xp.isfinite(gradient_1).all()
+        assert xp.isfinite(gradient_2).all()
+        assert xp.any(gradient_1 != 0)
+        assert xp.any(gradient_2 != 0)
 
 
 class TestDelta_E_HyCH:
@@ -1444,50 +1658,13 @@ class TestDelta_E_HyCH:
         delta_E_HyCH(cases, cases)
         delta_E_HyCH(cases, cases, additional_data=True)
 
+    def test_delta_E_HyCH_gradients(self, xp: ModuleType, autodiff: Callable) -> None:
+        """Test gradient propagation to both colour inputs."""
 
-class TestDelta_E_Autodiff:
-    """
-    Define automatic differentiation tests for the
-    :mod:`colour.difference.delta_e` colour-difference definitions.
-
-    Each definition must propagate a finite, non-zero reverse-mode gradient to
-    both colour inputs, a prerequisite for differentiable and inverse-design
-    pipelines.
-
-    Notes
-    -----
-    -   :func:`colour.difference.delta_e.delta_E_CIE2000` and
-        :func:`colour.difference.delta_e.delta_E_HyCH` are regression guards:
-        both previously detached the graph through :func:`dataclasses.astuple`,
-        which deep-copies the intermediate non-leaf tensors.
-    """
-
-    @pytest.mark.parametrize(
-        "function",
-        [
-            delta_E_CIE1976,
-            delta_E_CIE1994,
-            delta_E_CIE2000,
-            delta_E_CMC,
-            delta_E_ITP,
-            delta_E_HyAB,
-            delta_E_HyCH,
-        ],
-        ids=lambda function: function.__name__,
-    )
-    def test_autodiff_delta_E(
-        self, xp: ModuleType, autodiff: Callable, function: Callable
-    ) -> None:
-        """
-        Test that the definition preserves automatic differentiation to both
-        inputs.
-        """
-
-        # Value caching returns a clone still attached to the first saved graph,
-        # breaking a second backward pass.
+        # Deep-copying intermediate tensors used to detach the graph.
         with caching_enable(False):
             _delta_E, (gradient_1, gradient_2), _inputs = autodiff(
-                function,
+                delta_E_HyCH,
                 [48.0, -0.1, 12.0],
                 [50.6, -0.11, 14.8],
             )
@@ -1496,53 +1673,3 @@ class TestDelta_E_Autodiff:
         assert xp.isfinite(gradient_2).all()
         assert xp.any(gradient_1 != 0)
         assert xp.any(gradient_2 != 0)
-
-        if function in (delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC):
-            # A nonzero distance between neutral colours has zero first
-            # chromatic derivatives, despite its singular intermediate norms.
-            for additional_data in (False, True):
-
-                def distance(
-                    first: typing.Any,
-                    second: typing.Any,
-                    additional_data: bool = additional_data,
-                ) -> typing.Any:
-                    result = function(first, second, additional_data=additional_data)
-                    return result.dE if additional_data else result
-
-                with caching_enable(False):
-                    _value, gradients, inputs = autodiff(
-                        distance,
-                        [[50.0, 0.0, 0.0], [48.0, -0.1, 12.0]],
-                        [[60.0, 0.0, 0.0], [50.6, -0.11, 14.8]],
-                    )
-                    for gradient in gradients:
-                        xp_assert_close(
-                            gradient[0, 1:],
-                            [0.0, 0.0],
-                            atol=TOLERANCE_ABSOLUTE_TESTS,
-                        )
-                    if xp.__name__.startswith("jax"):
-                        jax = pytest.importorskip("jax")
-                        forward = jax.jacfwd(distance, argnums=(0, 1))(*inputs)
-                        reverse = jax.jacrev(distance, argnums=(0, 1))(*inputs)
-                        for actual, expected in zip(forward, reverse, strict=True):
-                            xp_assert_close(
-                                actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS
-                            )
-
-        if function in (delta_E_CIE1994, delta_E_CMC):
-            # The final distance is regular even when its hue component is zero.
-            with caching_enable(False):
-                _value, gradients, inputs = autodiff(
-                    function, [50.0, 10.0, 20.0], [60.0, 10.0, 20.0]
-                )
-                if xp.__name__.startswith("jax"):
-                    jax = pytest.importorskip("jax")
-                    forward = jax.jacfwd(function, argnums=(0, 1))(*inputs)
-                    reverse = jax.jacrev(function, argnums=(0, 1))(*inputs)
-                    for actual, expected, gradient in zip(
-                        forward, reverse, gradients, strict=True
-                    ):
-                        xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
-                        xp_assert_close(actual, gradient, atol=TOLERANCE_ABSOLUTE_TESTS)

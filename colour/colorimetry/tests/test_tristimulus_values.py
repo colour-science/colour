@@ -891,9 +891,8 @@ tristimulus_weighting_factors_ASTME2022` definition raised exception.
         with pytest.raises(ValueError):
             tristimulus_weighting_factors_ASTME2022(cmfs_2, A_1, shape)
 
-    @pytest.mark.parametrize("interval", [5, 10, 20])
-    def test_tristimulus_weighting_factors_ASTME2022_autodiff(
-        self, interval: int, xp: ModuleType, autodiff: typing.Callable
+    def test_tristimulus_weighting_factors_ASTME2022_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
     ) -> None:
         """Test gradients through observer and illuminant spectral values."""
 
@@ -903,29 +902,33 @@ tristimulus_weighting_factors_ASTME2022` definition raised exception.
         cmfs_values = cmfs[wavelengths]
         illuminant_values = illuminant[wavelengths]
 
-        _W, gradients, _inputs = autodiff(
-            lambda observer, source: tristimulus_weighting_factors_ASTME2022(
-                MultiSpectralDistributions(observer, wavelengths),
-                SpectralDistribution(source, wavelengths),
-                SpectralShape(400, 500, interval),
-            ),
-            cmfs_values,
-            illuminant_values,
-        )
+        for interval in (5, 10, 20):
+            _W, gradients, _inputs = autodiff(
+                lambda observer,
+                source,
+                *,
+                interval=interval: tristimulus_weighting_factors_ASTME2022(
+                    MultiSpectralDistributions(observer, wavelengths),
+                    SpectralDistribution(source, wavelengths),
+                    SpectralShape(400, 500, interval),
+                ),
+                cmfs_values,
+                illuminant_values,
+            )
 
-        for gradient in gradients:
-            assert xp.isfinite(gradient).all()
-            assert xp.any(gradient != 0)
+            for gradient in gradients:
+                assert xp.isfinite(gradient).all()
+                assert xp.any(gradient != 0)
 
-        autodiff(
-            lambda k: tristimulus_weighting_factors_ASTME2022(
-                MultiSpectralDistributions(cmfs_values, wavelengths),
-                SpectralDistribution(illuminant_values, wavelengths),
-                SpectralShape(400, 500, interval),
-                k=k,
-            ),
-            1.0,
-        )
+            autodiff(
+                lambda k, *, interval=interval: tristimulus_weighting_factors_ASTME2022(
+                    MultiSpectralDistributions(cmfs_values, wavelengths),
+                    SpectralDistribution(illuminant_values, wavelengths),
+                    SpectralShape(400, 500, interval),
+                    k=k,
+                ),
+                1.0,
+            )
 
 
 class TestTristimulusWeightingFactorsIntegration:
@@ -1567,44 +1570,37 @@ class TestSd_to_XYZ_ASTME308:
         with pytest.raises(ValueError):
             sd_to_XYZ_ASTME308(reshape_sd(self._sd, SpectralShape(360, 820, 2)))
 
-    @pytest.mark.parametrize(
-        ("interval", "kwargs"),
-        [
+    def test_sd_to_XYZ_ASTME308_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
+    ) -> None:
+        """Test gradients through every *ASTM E308* measurement branch."""
+
+        for interval, kwargs in (
             (1, {}),
             (5, {}),
             (5, {"mi_5nm_omission_method": False}),
             (10, {}),
             (20, {}),
             (20, {"mi_20nm_interpolation_method": False}),
-        ],
-    )
-    def test_sd_to_XYZ_ASTME308_autodiff(
-        self,
-        interval: int,
-        kwargs: dict,
-        xp: ModuleType,
-        autodiff: typing.Callable,
-    ) -> None:
-        """Test gradients through every *ASTM E308* measurement branch."""
+        ):
+            shape = SpectralShape(360, 780, interval)
+            values = np.linspace(0.2, 0.8, len(shape.wavelengths))
 
-        shape = SpectralShape(360, 780, interval)
-        values = np.linspace(0.2, 0.8, len(shape.wavelengths))
+            _XYZ, gradients, _inputs = autodiff(
+                lambda spectral_values, k, *, shape=shape, kwargs=kwargs: sd_to_XYZ(
+                    SpectralDistribution(spectral_values, shape),
+                    self._cmfs,
+                    self._A,
+                    k=k,
+                    **kwargs,
+                ),
+                values,
+                np.array(1.7),
+            )
 
-        _XYZ, gradients, _inputs = autodiff(
-            lambda spectral_values, k: sd_to_XYZ(
-                SpectralDistribution(spectral_values, shape),
-                self._cmfs,
-                self._A,
-                k=k,
-                **kwargs,
-            ),
-            values,
-            np.array(1.7),
-        )
-
-        for gradient in gradients:
-            assert xp.isfinite(gradient).all()
-            assert xp.any(gradient != 0)
+            for gradient in gradients:
+                assert xp.isfinite(gradient).all()
+                assert xp.any(gradient != 0)
 
 
 class TestSd_to_XYZ:

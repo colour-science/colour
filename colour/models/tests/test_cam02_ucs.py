@@ -488,9 +488,7 @@ class TestUCS_Luo2006_to_XYZ:
     unit tests methods.
     """
 
-    def test_UCS_Luo2006_to_XYZ(
-        self, xp: ModuleType, request: pytest.FixtureRequest
-    ) -> None:
+    def test_UCS_Luo2006_to_XYZ(self, xp: ModuleType) -> None:
         """Test :func:`colour.models.cam02_ucs.UCS_Luo2006_to_XYZ` definition."""
 
         xp_assert_close(
@@ -547,62 +545,287 @@ class TestUCS_Luo2006_to_XYZ:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
-        if xp.__name__ != "numpy":
-            autodiff = request.getfixturevalue("autodiff")
-            for function in (
-                CAM02LCD_to_XYZ,
-                CAM02SCD_to_XYZ,
-                CAM02UCS_to_XYZ,
-                CAM16LCD_to_XYZ,
-                CAM16SCD_to_XYZ,
-                CAM16UCS_to_XYZ,
-            ):
-                native = xp_as_array([50.0, 0.0, 0.0], xp=xp)
-                # The inverse CAM chromatic response is O(r**(1 / 0.9));
-                # its Cartesian first derivative at r=0 is exactly zero.
-                step = xp_as_array([0.001, 0.0, 0.0], xp=xp)
-                J_derivative = (
-                    function(native + step) - function(native - step)
-                ) / 0.002
-                expected = xp.stack(
-                    [
-                        J_derivative,
-                        xp.zeros_like(J_derivative),
-                        xp.zeros_like(J_derivative),
-                    ],
-                    axis=-1,
+    def test_CAM02LCD_to_XYZ_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
+    ) -> None:
+        """Test the neutral Jacobian and gradients through viewing parameters."""
+
+        native = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        # The inverse CAM chromatic response is O(r**(1 / 0.9));
+        # its Cartesian first derivative at r=0 is exactly zero.
+        step = xp_as_array([0.001, 0.0, 0.0], xp=xp)
+        J_derivative = (
+            CAM02LCD_to_XYZ(native + step) - CAM02LCD_to_XYZ(native - step)
+        ) / 0.002
+        expected = xp.stack(
+            [
+                J_derivative,
+                xp.zeros_like(J_derivative),
+                xp.zeros_like(J_derivative),
+            ],
+            axis=-1,
+        )
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            if xp.__name__ == "torch":
+                jacobians = (xp.autograd.functional.jacobian(CAM02LCD_to_XYZ, native),)
+            else:
+                jax = pytest.importorskip("jax")
+                jacobians = (
+                    jax.jacfwd(CAM02LCD_to_XYZ)(native),
+                    jax.jacrev(CAM02LCD_to_XYZ)(native),
                 )
-                with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
-                    if xp.__name__ == "torch":
-                        jacobians = (xp.autograd.functional.jacobian(function, native),)
-                    else:
-                        jax = pytest.importorskip("jax")
-                        jacobians = (
-                            jax.jacfwd(function)(native),
-                            jax.jacrev(function)(native),
-                        )
-                    for jacobian in jacobians:
-                        assert getattr(jacobian, "device", None) == getattr(
-                            native, "device", None
-                        )
-                        xp_assert_close(
-                            jacobian, expected, atol=TOLERANCE_ABSOLUTE_TESTS
-                        )
-                    autodiff(function, [50.0, 12.0, 20.0])
-                    autodiff(
-                        lambda white,
-                        luminance,
-                        background,
-                        function=function: function(
-                            [50.0, 0.0, 0.0],
-                            XYZ_w=white,
-                            L_A=luminance,
-                            Y_b=background,
-                        ),
-                        [0.9505, 1.0, 1.0888],
-                        318.31,
-                        20.0,
-                    )
+            for jacobian in jacobians:
+                assert getattr(jacobian, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(jacobian, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            autodiff(CAM02LCD_to_XYZ, [50.0, 12.0, 20.0])
+            autodiff(
+                lambda white, luminance, background: CAM02LCD_to_XYZ(
+                    [50.0, 0.0, 0.0],
+                    XYZ_w=white,
+                    L_A=luminance,
+                    Y_b=background,
+                ),
+                [0.9505, 1.0, 1.0888],
+                318.31,
+                20.0,
+            )
+
+    def test_CAM02SCD_to_XYZ_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
+    ) -> None:
+        """Test the neutral Jacobian and gradients through viewing parameters."""
+
+        native = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        # The inverse CAM chromatic response is O(r**(1 / 0.9));
+        # its Cartesian first derivative at r=0 is exactly zero.
+        step = xp_as_array([0.001, 0.0, 0.0], xp=xp)
+        J_derivative = (
+            CAM02SCD_to_XYZ(native + step) - CAM02SCD_to_XYZ(native - step)
+        ) / 0.002
+        expected = xp.stack(
+            [
+                J_derivative,
+                xp.zeros_like(J_derivative),
+                xp.zeros_like(J_derivative),
+            ],
+            axis=-1,
+        )
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            if xp.__name__ == "torch":
+                jacobians = (xp.autograd.functional.jacobian(CAM02SCD_to_XYZ, native),)
+            else:
+                jax = pytest.importorskip("jax")
+                jacobians = (
+                    jax.jacfwd(CAM02SCD_to_XYZ)(native),
+                    jax.jacrev(CAM02SCD_to_XYZ)(native),
+                )
+            for jacobian in jacobians:
+                assert getattr(jacobian, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(jacobian, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            autodiff(CAM02SCD_to_XYZ, [50.0, 12.0, 20.0])
+            autodiff(
+                lambda white, luminance, background: CAM02SCD_to_XYZ(
+                    [50.0, 0.0, 0.0],
+                    XYZ_w=white,
+                    L_A=luminance,
+                    Y_b=background,
+                ),
+                [0.9505, 1.0, 1.0888],
+                318.31,
+                20.0,
+            )
+
+    def test_CAM02UCS_to_XYZ_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
+    ) -> None:
+        """Test the neutral Jacobian and gradients through viewing parameters."""
+
+        native = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        # The inverse CAM chromatic response is O(r**(1 / 0.9));
+        # its Cartesian first derivative at r=0 is exactly zero.
+        step = xp_as_array([0.001, 0.0, 0.0], xp=xp)
+        J_derivative = (
+            CAM02UCS_to_XYZ(native + step) - CAM02UCS_to_XYZ(native - step)
+        ) / 0.002
+        expected = xp.stack(
+            [
+                J_derivative,
+                xp.zeros_like(J_derivative),
+                xp.zeros_like(J_derivative),
+            ],
+            axis=-1,
+        )
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            if xp.__name__ == "torch":
+                jacobians = (xp.autograd.functional.jacobian(CAM02UCS_to_XYZ, native),)
+            else:
+                jax = pytest.importorskip("jax")
+                jacobians = (
+                    jax.jacfwd(CAM02UCS_to_XYZ)(native),
+                    jax.jacrev(CAM02UCS_to_XYZ)(native),
+                )
+            for jacobian in jacobians:
+                assert getattr(jacobian, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(jacobian, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            autodiff(CAM02UCS_to_XYZ, [50.0, 12.0, 20.0])
+            autodiff(
+                lambda white, luminance, background: CAM02UCS_to_XYZ(
+                    [50.0, 0.0, 0.0],
+                    XYZ_w=white,
+                    L_A=luminance,
+                    Y_b=background,
+                ),
+                [0.9505, 1.0, 1.0888],
+                318.31,
+                20.0,
+            )
+
+    def test_CAM16LCD_to_XYZ_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
+    ) -> None:
+        """Test the neutral Jacobian and gradients through viewing parameters."""
+
+        native = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        # The inverse CAM chromatic response is O(r**(1 / 0.9));
+        # its Cartesian first derivative at r=0 is exactly zero.
+        step = xp_as_array([0.001, 0.0, 0.0], xp=xp)
+        J_derivative = (
+            CAM16LCD_to_XYZ(native + step) - CAM16LCD_to_XYZ(native - step)
+        ) / 0.002
+        expected = xp.stack(
+            [
+                J_derivative,
+                xp.zeros_like(J_derivative),
+                xp.zeros_like(J_derivative),
+            ],
+            axis=-1,
+        )
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            if xp.__name__ == "torch":
+                jacobians = (xp.autograd.functional.jacobian(CAM16LCD_to_XYZ, native),)
+            else:
+                jax = pytest.importorskip("jax")
+                jacobians = (
+                    jax.jacfwd(CAM16LCD_to_XYZ)(native),
+                    jax.jacrev(CAM16LCD_to_XYZ)(native),
+                )
+            for jacobian in jacobians:
+                assert getattr(jacobian, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(jacobian, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            autodiff(CAM16LCD_to_XYZ, [50.0, 12.0, 20.0])
+            autodiff(
+                lambda white, luminance, background: CAM16LCD_to_XYZ(
+                    [50.0, 0.0, 0.0],
+                    XYZ_w=white,
+                    L_A=luminance,
+                    Y_b=background,
+                ),
+                [0.9505, 1.0, 1.0888],
+                318.31,
+                20.0,
+            )
+
+    def test_CAM16SCD_to_XYZ_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
+    ) -> None:
+        """Test the neutral Jacobian and gradients through viewing parameters."""
+
+        native = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        # The inverse CAM chromatic response is O(r**(1 / 0.9));
+        # its Cartesian first derivative at r=0 is exactly zero.
+        step = xp_as_array([0.001, 0.0, 0.0], xp=xp)
+        J_derivative = (
+            CAM16SCD_to_XYZ(native + step) - CAM16SCD_to_XYZ(native - step)
+        ) / 0.002
+        expected = xp.stack(
+            [
+                J_derivative,
+                xp.zeros_like(J_derivative),
+                xp.zeros_like(J_derivative),
+            ],
+            axis=-1,
+        )
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            if xp.__name__ == "torch":
+                jacobians = (xp.autograd.functional.jacobian(CAM16SCD_to_XYZ, native),)
+            else:
+                jax = pytest.importorskip("jax")
+                jacobians = (
+                    jax.jacfwd(CAM16SCD_to_XYZ)(native),
+                    jax.jacrev(CAM16SCD_to_XYZ)(native),
+                )
+            for jacobian in jacobians:
+                assert getattr(jacobian, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(jacobian, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            autodiff(CAM16SCD_to_XYZ, [50.0, 12.0, 20.0])
+            autodiff(
+                lambda white, luminance, background: CAM16SCD_to_XYZ(
+                    [50.0, 0.0, 0.0],
+                    XYZ_w=white,
+                    L_A=luminance,
+                    Y_b=background,
+                ),
+                [0.9505, 1.0, 1.0888],
+                318.31,
+                20.0,
+            )
+
+    def test_CAM16UCS_to_XYZ_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
+    ) -> None:
+        """Test the neutral Jacobian and gradients through viewing parameters."""
+
+        native = xp_as_array([50.0, 0.0, 0.0], xp=xp)
+        # The inverse CAM chromatic response is O(r**(1 / 0.9));
+        # its Cartesian first derivative at r=0 is exactly zero.
+        step = xp_as_array([0.001, 0.0, 0.0], xp=xp)
+        J_derivative = (
+            CAM16UCS_to_XYZ(native + step) - CAM16UCS_to_XYZ(native - step)
+        ) / 0.002
+        expected = xp.stack(
+            [
+                J_derivative,
+                xp.zeros_like(J_derivative),
+                xp.zeros_like(J_derivative),
+            ],
+            axis=-1,
+        )
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            if xp.__name__ == "torch":
+                jacobians = (xp.autograd.functional.jacobian(CAM16UCS_to_XYZ, native),)
+            else:
+                jax = pytest.importorskip("jax")
+                jacobians = (
+                    jax.jacfwd(CAM16UCS_to_XYZ)(native),
+                    jax.jacrev(CAM16UCS_to_XYZ)(native),
+                )
+            for jacobian in jacobians:
+                assert getattr(jacobian, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(jacobian, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            autodiff(CAM16UCS_to_XYZ, [50.0, 12.0, 20.0])
+            autodiff(
+                lambda white, luminance, background: CAM16UCS_to_XYZ(
+                    [50.0, 0.0, 0.0],
+                    XYZ_w=white,
+                    L_A=luminance,
+                    Y_b=background,
+                ),
+                [0.9505, 1.0, 1.0888],
+                318.31,
+                20.0,
+            )
 
     def test_n_dimensional_UCS_Luo2006_to_XYZ(self, xp: ModuleType) -> None:
         """

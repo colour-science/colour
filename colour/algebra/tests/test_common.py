@@ -592,6 +592,33 @@ class TestVectorDot:
                 atol=TOLERANCE_ABSOLUTE_TESTS,
             )
 
+        if xp.__name__ == "jax.numpy":
+            jax = pytest.importorskip("jax")
+            for device in jax.devices():
+                reference = jax.device_put(
+                    xp.asarray([1.0, 2.0], dtype=np.float64), device
+                )
+                result = vecmul(np.eye(2), reference)
+                xp_assert_equal(result, [1.0, 2.0])
+                assert result.dtype == reference.dtype
+                assert result.device == device
+
+                matrix = xp_as_array(np.eye(2), xp=xp, like=reference)
+
+                def objective(
+                    values: typing.Any, matrix: typing.Any = matrix
+                ) -> typing.Any:
+                    return xp.sum(vecmul(matrix, values**2))
+
+                primal = objective(reference)
+                xp_assert_equal(primal, 5.0)
+                assert primal.device == device
+                for differentiate in (jax.jacfwd, jax.jacrev):
+                    gradient = differentiate(objective)(reference)
+                    xp_assert_equal(gradient, [2.0, 4.0])
+                    assert gradient.dtype == reference.dtype
+                    assert gradient.device == device
+
 
 class TestEuclideanDistance:
     """
@@ -636,6 +663,33 @@ class TestEuclideanDistance:
 
         empty = xp_as_array(np.empty((2, 0)), xp=xp)
         xp_assert_close(euclidean_distance(empty, empty), [0, 0])
+
+        if xp.__name__ == "jax.numpy":
+            jax = pytest.importorskip("jax")
+            for device in jax.devices():
+                reference = jax.device_put(
+                    xp.asarray([1.0, 2.0], dtype=np.float64), device
+                )
+                result = euclidean_distance(np.array([2.0, 4.0]), reference)
+                xp_assert_close(result, np.sqrt(5.0))
+                assert result.dtype == reference.dtype
+                assert result.device == device
+
+                points = xp_as_array([2.0, 4.0], xp=xp, like=reference)
+
+                def objective(
+                    values: typing.Any, points: typing.Any = points
+                ) -> typing.Any:
+                    return euclidean_distance(points, values**2)
+
+                primal = objective(reference)
+                xp_assert_equal(primal, 1.0)
+                assert primal.device == device
+                for differentiate in (jax.jacfwd, jax.jacrev):
+                    gradient = differentiate(objective)(reference)
+                    xp_assert_equal(gradient, [-2.0, 0.0])
+                    assert gradient.dtype == reference.dtype
+                    assert gradient.device == device
 
     def test_n_dimensional_euclidean_distance(self, xp: ModuleType) -> None:
         """

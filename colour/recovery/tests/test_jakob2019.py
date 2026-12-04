@@ -12,7 +12,13 @@ import numpy as np
 import pytest
 
 from colour.characterisation import SDS_COLOURCHECKERS
-from colour.colorimetry import handle_spectral_arguments, sd_to_XYZ
+from colour.colorimetry import (
+    SpectralShape,
+    handle_spectral_arguments,
+    reshape_msds,
+    reshape_sd,
+    sd_to_XYZ,
+)
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.difference import JND_CIE1976, delta_E_CIE1976
 
@@ -20,6 +26,7 @@ if typing.TYPE_CHECKING:
     from colour.hints import Type, ModuleType
 
 from colour.models import RGB_COLOURSPACE_sRGB, RGB_to_XYZ, XYZ_to_Lab, XYZ_to_xy
+from colour.recovery import XYZ_to_sd
 from colour.recovery.jakob2019 import (
     SPECTRAL_SHAPE_JAKOB2019,
     LUT3D_Jakob2019,
@@ -29,9 +36,11 @@ from colour.recovery.jakob2019 import (
     sd_Jakob2019,
 )
 from colour.utilities import (
+    ColourUsageWarning,
     as_ndarray,
     domain_range_scale,
     full,
+    is_numpy_namespace,
     ones,
     xp_as_array,
     xp_assert_close,
@@ -226,6 +235,16 @@ class TestXYZ_to_sd_Jakob2019:
                     XYZ_o * factor_b,
                     atol=TOLERANCE_ABSOLUTE_TESTS,
                 )
+
+        if not is_numpy_namespace(xp):
+            shape = SpectralShape(360, 780, 10)
+            cmfs = reshape_msds(self._cmfs, shape)
+            illuminant = reshape_sd(self._sd_D65, shape)
+            with pytest.warns(
+                ColourUsageWarning,
+                match='method="Gaussian" or method="Mallett 2019"',
+            ):
+                XYZ_to_sd(XYZ_i, "Jakob 2019", cmfs=cmfs, illuminant=illuminant)
 
 
 class TestLUT3D_Jakob2019:

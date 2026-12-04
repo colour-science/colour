@@ -284,171 +284,6 @@ class TestComponentsToSRGBFichet2021:
         assert attributes == []
 
 
-def _test_spectral_image_D65(path: str) -> None:
-    """Test the *D65* spectral image."""
-
-    components = read_spectral_image_Fichet2021(path, additional_data=False)
-
-    assert "S0" in components
-
-    xp_assert_close(
-        components["S0"][0],
-        SDS_ILLUMINANTS["D65"].wavelengths,
-        atol=TOLERANCE_ABSOLUTE_TESTS,
-    )
-
-    xp_assert_close(
-        components["S0"][1],
-        np.reshape(SDS_ILLUMINANTS["D65"].values, (1, 1, -1)),
-        atol=max(
-            TOLERANCE_ABSOLUTE_TESTS, 0.05
-        ),  # OpenEXR *float16* storage precision.
-    )
-
-    components, specification = read_spectral_image_Fichet2021(
-        os.path.join(ROOT_RESOURCES, "D65.exr"), additional_data=True
-    )
-
-    assert specification.is_emissive is True
-    assert specification.is_polarised is False
-    assert specification.is_bispectral is False
-
-    attribute_names = [attribute.name for attribute in specification.attributes]
-
-    for attribute_name in [
-        "EV",
-        "X",
-        "Y",
-        "Z",
-        "chromaticities",
-        "emissiveUnits",
-        "illuminant",
-        "polarisationHandedness",
-        "spectralLayoutVersion",
-    ]:
-        assert attribute_name in attribute_names
-
-    for attribute in specification.attributes:
-        if attribute.name == "spectralLayoutVersion":
-            assert attribute.value == "1.0"
-        elif attribute.name == "polarisationHandedness":
-            assert attribute.value == "right"
-        elif attribute.name == "emissiveUnits":
-            assert attribute.value == "W.m^-2.sr^-1"
-        elif attribute.name == "illuminant":
-            sd_illuminant = spectrum_attribute_to_sd_Fichet2021(attribute.value)
-            xp_assert_close(
-                sd_illuminant.values,
-                SDS_ILLUMINANTS["D65"].values,
-                atol=TOLERANCE_ABSOLUTE_TESTS,
-            )
-
-
-def _test_spectral_image_Ohta1997(path: str) -> None:
-    """Test the *Ohta (1997)* spectral image."""
-
-    components, specification = read_spectral_image_Fichet2021(
-        path, additional_data=True
-    )
-
-    assert "T" in components
-
-    msds = sds_and_msds_to_msds(
-        [
-            sd.copy().align(SpectralShape(400, 700, 20))
-            for sd in SDS_COLOURCHECKERS["ColorChecker N Ohta"].values()
-        ]
-    )
-
-    xp_assert_close(
-        components["T"][0],
-        msds.wavelengths,
-        atol=TOLERANCE_ABSOLUTE_TESTS,
-    )
-
-    xp_assert_close(
-        components["T"][1],
-        np.reshape(np.transpose(msds.values), (4, 6, -1)),
-        atol=max(
-            TOLERANCE_ABSOLUTE_TESTS, 0.0005
-        ),  # OpenEXR *float16* mantissa precision.
-    )
-
-    assert specification.is_emissive is False
-    assert specification.is_polarised is False
-    assert specification.is_bispectral is False
-
-
-def _test_spectral_image_Polarised(path: str) -> None:
-    """Test the *Polarised* spectral image."""
-
-    components, specification = read_spectral_image_Fichet2021(
-        path, additional_data=True
-    )
-
-    assert list(components.keys()) == ["S0", "S1", "S2", "S3"]
-
-    assert specification.is_emissive is True
-    assert specification.is_polarised is True
-    assert specification.is_bispectral is False
-
-
-def _test_spectral_image_BiSpectral(path: str) -> None:
-    """Test the *Bi-Spectral* image."""
-
-    components, specification = read_spectral_image_Fichet2021(
-        path, additional_data=True
-    )
-
-    assert list(components.keys()) == [
-        "T",
-        380.0,
-        390.0,
-        400.0,
-        410.0,
-        420.0,
-        430.0,
-        440.0,
-        450.0,
-        460.0,
-        470.0,
-        480.0,
-        490.0,
-        500.0,
-        510.0,
-        520.0,
-        530.0,
-        540.0,
-        550.0,
-        560.0,
-        570.0,
-        580.0,
-        590.0,
-        600.0,
-        610.0,
-        620.0,
-        630.0,
-        640.0,
-        650.0,
-        660.0,
-        670.0,
-        680.0,
-        690.0,
-        700.0,
-        710.0,
-        720.0,
-        730.0,
-        740.0,
-        750.0,
-        760.0,
-        770.0,
-    ]
-
-    assert specification.is_emissive is False
-    assert specification.is_polarised is False
-    assert specification.is_bispectral is True
-
-
 class TestReadSpectralImageFichet2021:
     """
     Define :func:`colour.io.fichet2021.read_spectral_image_Fichet2021`
@@ -465,13 +300,158 @@ class TestReadSpectralImageFichet2021:
         with pytest.raises(OSError, match="Unable to open spectral image"):
             read_spectral_image_Fichet2021(path)
 
-        _test_spectral_image_D65(os.path.join(ROOT_RESOURCES, "D65.exr"))
+        path = os.path.join(ROOT_RESOURCES, "D65.exr")
+        components = read_spectral_image_Fichet2021(path, additional_data=False)
 
-        _test_spectral_image_Ohta1997(os.path.join(ROOT_RESOURCES, "Ohta1997.exr"))
+        assert "S0" in components
 
-        _test_spectral_image_Polarised(os.path.join(ROOT_RESOURCES, "Polarised.exr"))
+        xp_assert_close(
+            components["S0"][0],
+            SDS_ILLUMINANTS["D65"].wavelengths,
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
 
-        _test_spectral_image_BiSpectral(os.path.join(ROOT_RESOURCES, "BiSpectral.exr"))
+        xp_assert_close(
+            components["S0"][1],
+            np.reshape(SDS_ILLUMINANTS["D65"].values, (1, 1, -1)),
+            atol=max(
+                TOLERANCE_ABSOLUTE_TESTS, 0.05
+            ),  # OpenEXR *float16* storage precision.
+        )
+
+        components, specification = read_spectral_image_Fichet2021(
+            os.path.join(ROOT_RESOURCES, "D65.exr"), additional_data=True
+        )
+
+        assert specification.is_emissive is True
+        assert specification.is_polarised is False
+        assert specification.is_bispectral is False
+
+        attribute_names = [attribute.name for attribute in specification.attributes]
+
+        for attribute_name in [
+            "EV",
+            "X",
+            "Y",
+            "Z",
+            "chromaticities",
+            "emissiveUnits",
+            "illuminant",
+            "polarisationHandedness",
+            "spectralLayoutVersion",
+        ]:
+            assert attribute_name in attribute_names
+
+        for attribute in specification.attributes:
+            if attribute.name == "spectralLayoutVersion":
+                assert attribute.value == "1.0"
+            elif attribute.name == "polarisationHandedness":
+                assert attribute.value == "right"
+            elif attribute.name == "emissiveUnits":
+                assert attribute.value == "W.m^-2.sr^-1"
+            elif attribute.name == "illuminant":
+                sd_illuminant = spectrum_attribute_to_sd_Fichet2021(attribute.value)
+                xp_assert_close(
+                    sd_illuminant.values,
+                    SDS_ILLUMINANTS["D65"].values,
+                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                )
+
+        path = os.path.join(ROOT_RESOURCES, "Ohta1997.exr")
+        components, specification = read_spectral_image_Fichet2021(
+            path, additional_data=True
+        )
+
+        assert "T" in components
+
+        msds = sds_and_msds_to_msds(
+            [
+                sd.copy().align(SpectralShape(400, 700, 20))
+                for sd in SDS_COLOURCHECKERS["ColorChecker N Ohta"].values()
+            ]
+        )
+
+        xp_assert_close(
+            components["T"][0],
+            msds.wavelengths,
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
+        xp_assert_close(
+            components["T"][1],
+            np.reshape(np.transpose(msds.values), (4, 6, -1)),
+            atol=max(
+                TOLERANCE_ABSOLUTE_TESTS, 0.0005
+            ),  # OpenEXR *float16* mantissa precision.
+        )
+
+        assert specification.is_emissive is False
+        assert specification.is_polarised is False
+        assert specification.is_bispectral is False
+
+        path = os.path.join(ROOT_RESOURCES, "Polarised.exr")
+        components, specification = read_spectral_image_Fichet2021(
+            path, additional_data=True
+        )
+
+        assert list(components.keys()) == ["S0", "S1", "S2", "S3"]
+
+        assert specification.is_emissive is True
+        assert specification.is_polarised is True
+        assert specification.is_bispectral is False
+
+        path = os.path.join(ROOT_RESOURCES, "BiSpectral.exr")
+        components, specification = read_spectral_image_Fichet2021(
+            path, additional_data=True
+        )
+
+        assert list(components.keys()) == [
+            "T",
+            380.0,
+            390.0,
+            400.0,
+            410.0,
+            420.0,
+            430.0,
+            440.0,
+            450.0,
+            460.0,
+            470.0,
+            480.0,
+            490.0,
+            500.0,
+            510.0,
+            520.0,
+            530.0,
+            540.0,
+            550.0,
+            560.0,
+            570.0,
+            580.0,
+            590.0,
+            600.0,
+            610.0,
+            620.0,
+            630.0,
+            640.0,
+            650.0,
+            660.0,
+            670.0,
+            680.0,
+            690.0,
+            700.0,
+            710.0,
+            720.0,
+            730.0,
+            740.0,
+            750.0,
+            760.0,
+            770.0,
+        ]
+
+        assert specification.is_emissive is False
+        assert specification.is_polarised is False
+        assert specification.is_bispectral is True
 
 
 class TestWriteSpectralImageFichet2021:
@@ -501,7 +481,61 @@ class TestWriteSpectralImageFichet2021:
         write_spectral_image_Fichet2021(
             SDS_ILLUMINANTS["D65"], path, "float16", specification
         )
-        _test_spectral_image_D65(path)
+        components = read_spectral_image_Fichet2021(path, additional_data=False)
+
+        assert "S0" in components
+
+        xp_assert_close(
+            components["S0"][0],
+            SDS_ILLUMINANTS["D65"].wavelengths,
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
+        xp_assert_close(
+            components["S0"][1],
+            np.reshape(SDS_ILLUMINANTS["D65"].values, (1, 1, -1)),
+            atol=max(
+                TOLERANCE_ABSOLUTE_TESTS, 0.05
+            ),  # OpenEXR *float16* storage precision.
+        )
+
+        components, specification = read_spectral_image_Fichet2021(
+            os.path.join(ROOT_RESOURCES, "D65.exr"), additional_data=True
+        )
+
+        assert specification.is_emissive is True
+        assert specification.is_polarised is False
+        assert specification.is_bispectral is False
+
+        attribute_names = [attribute.name for attribute in specification.attributes]
+
+        for attribute_name in [
+            "EV",
+            "X",
+            "Y",
+            "Z",
+            "chromaticities",
+            "emissiveUnits",
+            "illuminant",
+            "polarisationHandedness",
+            "spectralLayoutVersion",
+        ]:
+            assert attribute_name in attribute_names
+
+        for attribute in specification.attributes:
+            if attribute.name == "spectralLayoutVersion":
+                assert attribute.value == "1.0"
+            elif attribute.name == "polarisationHandedness":
+                assert attribute.value == "right"
+            elif attribute.name == "emissiveUnits":
+                assert attribute.value == "W.m^-2.sr^-1"
+            elif attribute.name == "illuminant":
+                sd_illuminant = spectrum_attribute_to_sd_Fichet2021(attribute.value)
+                xp_assert_close(
+                    sd_illuminant.values,
+                    SDS_ILLUMINANTS["D65"].values,
+                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                )
 
         path = os.path.join(self._temporary_directory, "D65.exr")
         msds = [
@@ -512,18 +546,110 @@ class TestWriteSpectralImageFichet2021:
         write_spectral_image_Fichet2021(
             msds, path, "float16", specification, shape=(4, 6, 16)
         )
-        _test_spectral_image_Ohta1997(path)
+        components, specification = read_spectral_image_Fichet2021(
+            path, additional_data=True
+        )
 
-        for basename, test_callable in [
-            ("Polarised.exr", _test_spectral_image_Polarised),
-            ("BiSpectral.exr", _test_spectral_image_BiSpectral),
-        ]:
-            components, specification = read_spectral_image_Fichet2021(
-                os.path.join(ROOT_RESOURCES, basename), additional_data=True
-            )
-            path = os.path.join(self._temporary_directory, basename)
-            write_spectral_image_Fichet2021(components, path, "float16", specification)
-            test_callable(path)
+        assert "T" in components
+
+        reference_msds = sds_and_msds_to_msds(
+            [
+                sd.copy().align(SpectralShape(400, 700, 20))
+                for sd in SDS_COLOURCHECKERS["ColorChecker N Ohta"].values()
+            ]
+        )
+
+        xp_assert_close(
+            components["T"][0],
+            reference_msds.wavelengths,
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
+        xp_assert_close(
+            components["T"][1],
+            np.reshape(np.transpose(reference_msds.values), (4, 6, -1)),
+            atol=max(
+                TOLERANCE_ABSOLUTE_TESTS, 0.0005
+            ),  # OpenEXR *float16* mantissa precision.
+        )
+
+        assert specification.is_emissive is False
+        assert specification.is_polarised is False
+        assert specification.is_bispectral is False
+
+        basename = "Polarised.exr"
+        components, specification = read_spectral_image_Fichet2021(
+            os.path.join(ROOT_RESOURCES, basename), additional_data=True
+        )
+        path = os.path.join(self._temporary_directory, basename)
+        write_spectral_image_Fichet2021(components, path, "float16", specification)
+        components, specification = read_spectral_image_Fichet2021(
+            path, additional_data=True
+        )
+
+        assert list(components.keys()) == ["S0", "S1", "S2", "S3"]
+
+        assert specification.is_emissive is True
+        assert specification.is_polarised is True
+        assert specification.is_bispectral is False
+
+        basename = "BiSpectral.exr"
+        components, specification = read_spectral_image_Fichet2021(
+            os.path.join(ROOT_RESOURCES, basename), additional_data=True
+        )
+        path = os.path.join(self._temporary_directory, basename)
+        write_spectral_image_Fichet2021(components, path, "float16", specification)
+        components, specification = read_spectral_image_Fichet2021(
+            path, additional_data=True
+        )
+
+        assert list(components.keys()) == [
+            "T",
+            380.0,
+            390.0,
+            400.0,
+            410.0,
+            420.0,
+            430.0,
+            440.0,
+            450.0,
+            460.0,
+            470.0,
+            480.0,
+            490.0,
+            500.0,
+            510.0,
+            520.0,
+            530.0,
+            540.0,
+            550.0,
+            560.0,
+            570.0,
+            580.0,
+            590.0,
+            600.0,
+            610.0,
+            620.0,
+            630.0,
+            640.0,
+            650.0,
+            660.0,
+            670.0,
+            680.0,
+            690.0,
+            700.0,
+            710.0,
+            720.0,
+            730.0,
+            740.0,
+            750.0,
+            760.0,
+            770.0,
+        ]
+
+        assert specification.is_emissive is False
+        assert specification.is_polarised is False
+        assert specification.is_bispectral is True
 
         # Test with specification.attributes = None for both emissive and non-emissive
         specification_emissive = Specification_Fichet2021(is_emissive=True)

@@ -431,46 +431,46 @@ class TestXYZ_to_DIN99:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
-    @pytest.mark.parametrize("method", tuple(DIN99_METHODS))
-    def test_n_dimensional_XYZ_to_DIN99(self, xp: ModuleType, method: str) -> None:
+    def test_n_dimensional_XYZ_to_DIN99(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.models.din99.XYZ_to_DIN99` definition n-dimensional
         support.
         """
 
-        XYZ = xp_as_array([0.20654008, 0.12197225, 0.05136952], xp=xp)
-        Lab_99 = as_ndarray(XYZ_to_DIN99(XYZ, method=method))
+        for method in DIN99_METHODS:
+            XYZ = xp_as_array([0.20654008, 0.12197225, 0.05136952], xp=xp)
+            Lab_99 = as_ndarray(XYZ_to_DIN99(XYZ, method=method))
 
-        XYZ = xp.tile(xp_as_array(XYZ, xp=xp), (6, 1))
-        Lab_99 = xp.tile(xp_as_array(Lab_99, xp=xp), (6, 1))
-        xp_assert_close(
-            XYZ_to_DIN99(XYZ, method=method), Lab_99, atol=TOLERANCE_ABSOLUTE_TESTS
-        )
+            XYZ = xp.tile(xp_as_array(XYZ, xp=xp), (6, 1))
+            Lab_99 = xp.tile(xp_as_array(Lab_99, xp=xp), (6, 1))
+            xp_assert_close(
+                XYZ_to_DIN99(XYZ, method=method), Lab_99, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
 
-        XYZ = xp_reshape(xp_as_array(XYZ, xp=xp), (2, 3, 3), xp=xp)
-        Lab_99 = xp_reshape(xp_as_array(Lab_99, xp=xp), (2, 3, 3), xp=xp)
-        xp_assert_close(
-            XYZ_to_DIN99(XYZ, method=method), Lab_99, atol=TOLERANCE_ABSOLUTE_TESTS
-        )
+            XYZ = xp_reshape(xp_as_array(XYZ, xp=xp), (2, 3, 3), xp=xp)
+            Lab_99 = xp_reshape(xp_as_array(Lab_99, xp=xp), (2, 3, 3), xp=xp)
+            xp_assert_close(
+                XYZ_to_DIN99(XYZ, method=method), Lab_99, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
 
-    @pytest.mark.parametrize("method", tuple(DIN99_METHODS))
-    def test_domain_range_scale_XYZ_to_DIN99(self, xp: ModuleType, method: str) -> None:
+    def test_domain_range_scale_XYZ_to_DIN99(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.models.din99.XYZ_to_DIN99` definition domain and
         range scale support.
         """
 
-        XYZ = xp_as_array([0.20654008, 0.12197225, 0.05136952], xp=xp)
-        Lab_99 = as_ndarray(XYZ_to_DIN99(XYZ, method=method))
+        for method in DIN99_METHODS:
+            XYZ = xp_as_array([0.20654008, 0.12197225, 0.05136952], xp=xp)
+            Lab_99 = as_ndarray(XYZ_to_DIN99(XYZ, method=method))
 
-        d_r = (("reference", 1, 1), ("1", 1, 0.01), ("100", 100, 1))
-        for scale, factor_a, factor_b in d_r:
-            with domain_range_scale(scale):
-                xp_assert_close(
-                    XYZ_to_DIN99(XYZ * xp_as_array(factor_a, xp=xp), method=method),
-                    Lab_99 * factor_b,
-                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                )
+            d_r = (("reference", 1, 1), ("1", 1, 0.01), ("100", 100, 1))
+            for scale, factor_a, factor_b in d_r:
+                with domain_range_scale(scale):
+                    xp_assert_close(
+                        XYZ_to_DIN99(XYZ * xp_as_array(factor_a, xp=xp), method=method),
+                        Lab_99 * factor_b,
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
 
     @ignore_numpy_errors
     def test_nan_XYZ_to_DIN99(self) -> None:
@@ -552,46 +552,48 @@ class TestDIN99_to_XYZ:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
-    @pytest.mark.parametrize("method", tuple(DIN99_METHODS))
-    def test_n_dimensional_DIN99_to_XYZ(self, xp: ModuleType, method: str) -> None:
+    def test_n_dimensional_DIN99_to_XYZ(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.models.din99.DIN99_to_XYZ` definition n-dimensional
         support.
         """
 
-        Lab_99 = xp_as_array([53.22821988, 28.41634656, 3.89839552], xp=xp)
-        XYZ = as_ndarray(DIN99_to_XYZ(Lab_99, method=method))
+        for method in DIN99_METHODS:
+            Lab_99 = xp_as_array([53.22821988, 28.41634656, 3.89839552], xp=xp)
+            XYZ = as_ndarray(DIN99_to_XYZ(Lab_99, method=method))
 
-        Lab_99 = xp.tile(xp_as_array(Lab_99, xp=xp), (6, 1))
-        XYZ = xp.tile(xp_as_array(XYZ, xp=xp), (6, 1))
-        xp_assert_close(
-            DIN99_to_XYZ(Lab_99, method=method), XYZ, atol=TOLERANCE_ABSOLUTE_TESTS
-        )
+            Lab_99 = xp.tile(xp_as_array(Lab_99, xp=xp), (6, 1))
+            XYZ = xp.tile(xp_as_array(XYZ, xp=xp), (6, 1))
+            xp_assert_close(
+                DIN99_to_XYZ(Lab_99, method=method), XYZ, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
 
-        Lab_99 = xp_reshape(xp_as_array(Lab_99, xp=xp), (2, 3, 3), xp=xp)
-        XYZ = xp_reshape(xp_as_array(XYZ, xp=xp), (2, 3, 3), xp=xp)
-        xp_assert_close(
-            DIN99_to_XYZ(Lab_99, method=method), XYZ, atol=TOLERANCE_ABSOLUTE_TESTS
-        )
+            Lab_99 = xp_reshape(xp_as_array(Lab_99, xp=xp), (2, 3, 3), xp=xp)
+            XYZ = xp_reshape(xp_as_array(XYZ, xp=xp), (2, 3, 3), xp=xp)
+            xp_assert_close(
+                DIN99_to_XYZ(Lab_99, method=method), XYZ, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
 
-    @pytest.mark.parametrize("method", tuple(DIN99_METHODS))
-    def test_domain_range_scale_DIN99_to_XYZ(self, xp: ModuleType, method: str) -> None:
+    def test_domain_range_scale_DIN99_to_XYZ(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.models.din99.DIN99_to_XYZ` definition domain and
         range scale support.
         """
 
-        Lab_99 = xp_as_array([53.22821988, 28.41634656, 3.89839552], xp=xp)
-        XYZ = as_ndarray(DIN99_to_XYZ(Lab_99, method=method))
+        for method in DIN99_METHODS:
+            Lab_99 = xp_as_array([53.22821988, 28.41634656, 3.89839552], xp=xp)
+            XYZ = as_ndarray(DIN99_to_XYZ(Lab_99, method=method))
 
-        d_r = (("reference", 1, 1), ("1", 0.01, 1), ("100", 1, 100))
-        for scale, factor_a, factor_b in d_r:
-            with domain_range_scale(scale):
-                xp_assert_close(
-                    DIN99_to_XYZ(Lab_99 * xp_as_array(factor_a, xp=xp), method=method),
-                    XYZ * factor_b,
-                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                )
+            d_r = (("reference", 1, 1), ("1", 0.01, 1), ("100", 1, 100))
+            for scale, factor_a, factor_b in d_r:
+                with domain_range_scale(scale):
+                    xp_assert_close(
+                        DIN99_to_XYZ(
+                            Lab_99 * xp_as_array(factor_a, xp=xp), method=method
+                        ),
+                        XYZ * factor_b,
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
 
     @ignore_numpy_errors
     def test_nan_DIN99_to_XYZ(self) -> None:

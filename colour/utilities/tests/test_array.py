@@ -200,7 +200,6 @@ __all__ = [
     "TestXpAstype",
     "TestXpMatrixTranspose",
     "TestXpSelect",
-    "TestRuntimeWarningXpFallback",
     "TestXpInterp",
     "TestXpTrapezoid",
     "TestXpAverage",
@@ -363,28 +362,6 @@ class TestArrayNamespace:
 class TestTraceArrayNamespace:
     """Define :class:`colour.utilities.trace_array_namespace` unit tests."""
 
-    @pytest.mark.parametrize(
-        ("module_name", "expected"),
-        [
-            ("colour", True),
-            ("colour.utilities.array", True),
-            ("jax._src.core", False),
-            ("numpy.linalg", False),
-            ("colourful", False),
-            ("", False),
-        ],
-    )
-    def test_is_colour_frame(self, module_name: str, expected: bool) -> None:
-        """Exclude dependency frames even inside a checkout named colour."""
-        frame = types.SimpleNamespace(
-            f_globals={"__name__": module_name},
-            f_code=types.SimpleNamespace(
-                co_filename="/work/colour/colour/.venv/site-packages/jax/core.py"
-            ),
-        )
-        tracer = trace_array_namespace()
-        assert tracer._is_colour_frame(frame) is expected  # noqa: SLF001
-
     def test_trace_array_namespace(
         self,
         xp: ModuleType,
@@ -419,6 +396,24 @@ class TestTraceArrayNamespace:
             error = "stop tracing"
             raise ValueError(error)
         assert sys.gettrace() is previous
+
+        # Exclude dependency frames inside a checkout named colour.
+        for module_name, expected in (
+            ("colour", True),
+            ("colour.utilities.array", True),
+            ("jax._src.core", False),
+            ("numpy.linalg", False),
+            ("colourful", False),
+            ("", False),
+        ):
+            frame = types.SimpleNamespace(
+                f_globals={"__name__": module_name},
+                f_code=types.SimpleNamespace(
+                    co_filename="/work/colour/colour/.venv/site-packages/jax/core.py"
+                ),
+            )
+            tracer = trace_array_namespace()
+            assert tracer._is_colour_frame(frame) is expected, module_name  # noqa: SLF001
 
 
 class TestIsNumpyNamespace:
@@ -673,7 +668,6 @@ class TestXpAsArray:
 
         if xp.__name__ == "jax.numpy":
             jax = importlib.import_module("jax")
-            from colour.algebra import euclidean_distance, vecmul  # noqa: PLC0415
 
             xp_assert_equal(
                 xp_as_array([3.0, 4.0], xp=xp, like=np.array([1.0, 2.0])),
@@ -727,37 +721,6 @@ class TestXpAsArray:
                             xp_assert_equal(gradient, [6.0, 16.0])
                             assert gradient.dtype == reference.dtype
                             assert gradient.device == device
-
-                product = vecmul(np.eye(2), reference)
-                distance = euclidean_distance(np.array([2.0, 4.0]), reference)
-                xp_assert_equal(product, [1.0, 2.0])
-                xp_assert_close(distance, np.sqrt(5.0))
-                assert product.dtype == distance.dtype == reference.dtype
-                assert product.device == distance.device == device
-                matrix = xp_as_array(np.eye(2), xp=xp, like=reference)
-                points = xp_as_array([2.0, 4.0], xp=xp, like=reference)
-                for function, value, derivative in (
-                    (
-                        lambda values, matrix=matrix: xp.sum(vecmul(matrix, values**2)),
-                        5.0,
-                        [2.0, 4.0],
-                    ),
-                    (
-                        lambda values, points=points: euclidean_distance(
-                            points, values**2
-                        ),
-                        1.0,
-                        [-2.0, 0.0],
-                    ),
-                ):
-                    primal = function(reference)
-                    xp_assert_equal(primal, value)
-                    assert primal.device == device
-                    for differentiate in (jax.jacfwd, jax.jacrev):
-                        gradient = differentiate(function)(reference)
-                        xp_assert_equal(gradient, derivative)
-                        assert gradient.dtype == reference.dtype
-                        assert gradient.device == device
 
             for copy in (None, True):
                 convert = partial(
@@ -869,37 +832,6 @@ class TestXpAsFloatArray:
         # Dtype enforcement.
         result = xp_as_float_array([1, 2, 3], xp=np)
         assert result.dtype == DTYPE_FLOAT_DEFAULT
-
-        for function, scale in (
-            (to_domain_1, "100"),
-            (to_domain_10, "1"),
-            (to_domain_100, "1"),
-            (to_domain_degrees, "1"),
-            (to_domain_int, "1"),
-            (from_range_1, "100"),
-            (from_range_10, "100"),
-            (from_range_100, "1"),
-            (from_range_degrees, "1"),
-            (from_range_int, "1"),
-        ):
-            host = np.array([0.25, 0.5])
-            native = xp_as_array([8.0, 10.0], xp=xp)
-            with domain_range_scale(scale):
-                expected = function(xp_as_array(host, xp=xp), native)
-                with (
-                    contextlib.nullcontext()
-                    if xp.__name__ != "torch"
-                    else xp.device("cpu")
-                ):
-                    result = function(host, native)
-                xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
-                assert getattr(result, "device", None) == getattr(
-                    native, "device", None
-                )
-            with domain_range_scale("reference"):
-                result = function(host, native)
-                assert isinstance(result, np.ndarray)
-                xp_assert_equal(result, host)
 
 
 class TestXpAsFloatArrays:
@@ -1078,12 +1010,11 @@ class TestXpMatrixTranspose:
                 assert as_ndarray(result).dtype == np.int32
 
 
-@pytest.mark.parametrize("function", [xp_log, xp_log2, xp_log10, xp_sqrt, xp_power])
 class TestXpGuardedMath:
     """Define guarded logarithm, square-root and power unit tests."""
 
-    def test_ordinary(self, xp: ModuleType, function: typing.Callable) -> None:
-        """Match the ordinary operation exactly, including scalar promotion."""
+    def test_xp_log(self, xp: ModuleType, request: pytest.FixtureRequest) -> None:
+        """Test guarded ``xp_log`` values, broadcasting, devices and gradients."""
 
         for dtype in (xp.float32, xp.float64):
             if (
@@ -1093,125 +1024,326 @@ class TestXpGuardedMath:
             ):
                 continue
             a = xp_as_array([1.0, 4.0, 16.0], dtype=dtype, xp=xp)
-            if function is xp_power:
-                result = function(a, 0.5)
-                expected = a**0.5
-            else:
-                result = function(a)
-                expected = getattr(xp, function.__name__[3:])(a)
+            result = xp_log(a)
+            expected = xp.log(a)
             xp_assert_equal(result, expected)
             assert result.dtype == expected.dtype == a.dtype
             assert getattr(result, "device", None) == getattr(a, "device", None)
 
-    def test_guarded(self, xp: ModuleType, function: typing.Callable) -> None:
-        """Replace inactive unsafe operands and retain active NaNs."""
-
         a = xp_as_array([-1.0, 0.0, np.nan, 4.0, np.nan], xp=xp)
         mask = xp_as_array([False, False, False, True, True], xp=xp)
-        if function is xp_power:
-            exponent = xp_as_array([np.nan, -1.0, np.nan, 0.5, 2.0], xp=xp)
-            result = function(a, exponent, where=mask)
-            expected = [1.0, 1.0, 1.0, 2.0, np.nan]
-            broadcast = function(
-                xp_as_array([[0.0], [4.0]], xp=xp),
-                xp_as_array([[-1.0, 0.0, 0.5, np.nan]], xp=xp),
-                where=[[False, False, False, False], [True, True, True, False]],
-            )
-            xp_assert_close(
-                broadcast,
-                [[1.0, 1.0, 1.0, 1.0], [0.25, 1.0, 2.0, 1.0]],
-                atol=TOLERANCE_ABSOLUTE_TESTS,
-            )
-        else:
-            result = function(a, where=mask)
-            operation = getattr(np, function.__name__[3:])
-            inactive = 1.0 if function is xp_sqrt else 0.0
-            expected = [inactive, inactive, inactive, operation(4.0), np.nan]
+        result = xp_log(a, where=mask)
+        operation = np.log
+        inactive = 0.0
+        expected = [inactive, inactive, inactive, operation(4.0), np.nan]
         xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
         assert result.dtype == a.dtype
         assert getattr(result, "device", None) == getattr(a, "device", None)
 
-    def test_broadcasting(self, xp: ModuleType, function: typing.Callable) -> None:
-        """Broadcast a native mask with host inputs and preserve its device."""
-
         mask = xp_as_array([[False], [True]], xp=xp)
         host = np.array([1.0, 4.0], dtype=np.float32)
-        if function is xp_power:
-            result = function(host, 0.5, where=mask)
-            expected = [[1.0, 1.0], [1.0, 2.0]]
-        else:
-            result = function(host, where=mask)
-            inactive = 1.0 if function is xp_sqrt else 0.0
-            expected = [
-                [inactive, inactive],
-                getattr(np, function.__name__[3:])(host).tolist(),
-            ]
+        result = xp_log(host, where=mask)
+        inactive = 0.0
+        expected = [
+            [inactive, inactive],
+            np.log(host).tolist(),
+        ]
         xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
         assert result.dtype == xp.float32
         assert getattr(result, "device", None) == getattr(mask, "device", None)
 
-    def test_cpu_default(self, xp: ModuleType, function: typing.Callable) -> None:
-        """Keep native devices when *PyTorch* defaults to the CPU."""
+        if xp.__name__ == "torch":
+            a = xp_as_array([-1.0, 4.0], dtype=xp.float32, xp=xp)
+            with xp.device("cpu"):
+                mask = xp_as_array([False, True], xp=xp)
+                result = xp_log(a, where=mask)
+                inactive = 0.0
+                expected = [inactive, np.log(4.0)]
+                xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                assert result.device == a.device
+                assert result.dtype == a.dtype
 
-        if xp.__name__ != "torch":
-            return
-        a = xp_as_array([-1.0, 4.0], dtype=xp.float32, xp=xp)
-        with xp.device("cpu"):
-            mask = xp_as_array([False, True], xp=xp)
-            if function is xp_power:
-                result = function(a, 0.5, where=mask)
+        if xp.__name__ != "numpy":
+            autodiff = request.getfixturevalue("autodiff")
+            for inactive in (-1.0, np.nan):
+                result, (gradient,), _ = autodiff(
+                    lambda a: xp_log(
+                        a, where=xp_as_array([False, False, True], xp=xp, like=a)
+                    ),
+                    [inactive, 0.0, 4.0],
+                )
+                expected = 0.25
+                xp_assert_close(
+                    gradient, [0.0, 0.0, expected], atol=TOLERANCE_ABSOLUTE_TESTS
+                )
+
+    def test_xp_log2(self, xp: ModuleType, request: pytest.FixtureRequest) -> None:
+        """Test guarded ``xp_log2`` values, broadcasting, devices and gradients."""
+
+        for dtype in (xp.float32, xp.float64):
+            if (
+                xp.__name__ == "torch"
+                and str(xp.get_default_device()) == "mps"
+                and dtype == xp.float64
+            ):
+                continue
+            a = xp_as_array([1.0, 4.0, 16.0], dtype=dtype, xp=xp)
+            result = xp_log2(a)
+            expected = xp.log2(a)
+            xp_assert_equal(result, expected)
+            assert result.dtype == expected.dtype == a.dtype
+            assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        a = xp_as_array([-1.0, 0.0, np.nan, 4.0, np.nan], xp=xp)
+        mask = xp_as_array([False, False, False, True, True], xp=xp)
+        result = xp_log2(a, where=mask)
+        operation = np.log2
+        inactive = 0.0
+        expected = [inactive, inactive, inactive, operation(4.0), np.nan]
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == a.dtype
+        assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        mask = xp_as_array([[False], [True]], xp=xp)
+        host = np.array([1.0, 4.0], dtype=np.float32)
+        result = xp_log2(host, where=mask)
+        inactive = 0.0
+        expected = [
+            [inactive, inactive],
+            np.log2(host).tolist(),
+        ]
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == xp.float32
+        assert getattr(result, "device", None) == getattr(mask, "device", None)
+
+        if xp.__name__ == "torch":
+            a = xp_as_array([-1.0, 4.0], dtype=xp.float32, xp=xp)
+            with xp.device("cpu"):
+                mask = xp_as_array([False, True], xp=xp)
+                result = xp_log2(a, where=mask)
+                inactive = 0.0
+                expected = [inactive, np.log2(4.0)]
+                xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                assert result.device == a.device
+                assert result.dtype == a.dtype
+
+        if xp.__name__ != "numpy":
+            autodiff = request.getfixturevalue("autodiff")
+            for inactive in (-1.0, np.nan):
+                result, (gradient,), _ = autodiff(
+                    lambda a: xp_log2(
+                        a, where=xp_as_array([False, False, True], xp=xp, like=a)
+                    ),
+                    [inactive, 0.0, 4.0],
+                )
+                expected = 0.25 / np.log(2.0)
+                xp_assert_close(
+                    gradient, [0.0, 0.0, expected], atol=TOLERANCE_ABSOLUTE_TESTS
+                )
+
+    def test_xp_log10(self, xp: ModuleType, request: pytest.FixtureRequest) -> None:
+        """Test guarded ``xp_log10`` values, broadcasting, devices and gradients."""
+
+        for dtype in (xp.float32, xp.float64):
+            if (
+                xp.__name__ == "torch"
+                and str(xp.get_default_device()) == "mps"
+                and dtype == xp.float64
+            ):
+                continue
+            a = xp_as_array([1.0, 4.0, 16.0], dtype=dtype, xp=xp)
+            result = xp_log10(a)
+            expected = xp.log10(a)
+            xp_assert_equal(result, expected)
+            assert result.dtype == expected.dtype == a.dtype
+            assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        a = xp_as_array([-1.0, 0.0, np.nan, 4.0, np.nan], xp=xp)
+        mask = xp_as_array([False, False, False, True, True], xp=xp)
+        result = xp_log10(a, where=mask)
+        operation = np.log10
+        inactive = 0.0
+        expected = [inactive, inactive, inactive, operation(4.0), np.nan]
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == a.dtype
+        assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        mask = xp_as_array([[False], [True]], xp=xp)
+        host = np.array([1.0, 4.0], dtype=np.float32)
+        result = xp_log10(host, where=mask)
+        inactive = 0.0
+        expected = [
+            [inactive, inactive],
+            np.log10(host).tolist(),
+        ]
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == xp.float32
+        assert getattr(result, "device", None) == getattr(mask, "device", None)
+
+        if xp.__name__ == "torch":
+            a = xp_as_array([-1.0, 4.0], dtype=xp.float32, xp=xp)
+            with xp.device("cpu"):
+                mask = xp_as_array([False, True], xp=xp)
+                result = xp_log10(a, where=mask)
+                inactive = 0.0
+                expected = [inactive, np.log10(4.0)]
+                xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                assert result.device == a.device
+                assert result.dtype == a.dtype
+
+        if xp.__name__ != "numpy":
+            autodiff = request.getfixturevalue("autodiff")
+            for inactive in (-1.0, np.nan):
+                result, (gradient,), _ = autodiff(
+                    lambda a: xp_log10(
+                        a, where=xp_as_array([False, False, True], xp=xp, like=a)
+                    ),
+                    [inactive, 0.0, 4.0],
+                )
+                expected = 0.25 / np.log(10.0)
+                xp_assert_close(
+                    gradient, [0.0, 0.0, expected], atol=TOLERANCE_ABSOLUTE_TESTS
+                )
+
+    def test_xp_sqrt(self, xp: ModuleType, request: pytest.FixtureRequest) -> None:
+        """Test guarded ``xp_sqrt`` values, broadcasting, devices and gradients."""
+
+        for dtype in (xp.float32, xp.float64):
+            if (
+                xp.__name__ == "torch"
+                and str(xp.get_default_device()) == "mps"
+                and dtype == xp.float64
+            ):
+                continue
+            a = xp_as_array([1.0, 4.0, 16.0], dtype=dtype, xp=xp)
+            result = xp_sqrt(a)
+            expected = xp.sqrt(a)
+            xp_assert_equal(result, expected)
+            assert result.dtype == expected.dtype == a.dtype
+            assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        a = xp_as_array([-1.0, 0.0, np.nan, 4.0, np.nan], xp=xp)
+        mask = xp_as_array([False, False, False, True, True], xp=xp)
+        result = xp_sqrt(a, where=mask)
+        operation = np.sqrt
+        inactive = 1.0
+        expected = [inactive, inactive, inactive, operation(4.0), np.nan]
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == a.dtype
+        assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        mask = xp_as_array([[False], [True]], xp=xp)
+        host = np.array([1.0, 4.0], dtype=np.float32)
+        result = xp_sqrt(host, where=mask)
+        inactive = 1.0
+        expected = [
+            [inactive, inactive],
+            np.sqrt(host).tolist(),
+        ]
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == xp.float32
+        assert getattr(result, "device", None) == getattr(mask, "device", None)
+
+        if xp.__name__ == "torch":
+            a = xp_as_array([-1.0, 4.0], dtype=xp.float32, xp=xp)
+            with xp.device("cpu"):
+                mask = xp_as_array([False, True], xp=xp)
+                result = xp_sqrt(a, where=mask)
+                inactive = 1.0
+                expected = [inactive, np.sqrt(4.0)]
+                xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                assert result.device == a.device
+                assert result.dtype == a.dtype
+
+        if xp.__name__ != "numpy":
+            autodiff = request.getfixturevalue("autodiff")
+            for inactive in (-1.0, np.nan):
+                result, (gradient,), _ = autodiff(
+                    lambda a: xp_sqrt(
+                        a, where=xp_as_array([False, False, True], xp=xp, like=a)
+                    ),
+                    [inactive, 0.0, 4.0],
+                )
+                expected = 0.25
+                xp_assert_close(
+                    gradient, [0.0, 0.0, expected], atol=TOLERANCE_ABSOLUTE_TESTS
+                )
+
+    def test_xp_power(self, xp: ModuleType, request: pytest.FixtureRequest) -> None:
+        """Test guarded ``xp_power`` values, broadcasting, devices and gradients."""
+
+        for dtype in (xp.float32, xp.float64):
+            if (
+                xp.__name__ == "torch"
+                and str(xp.get_default_device()) == "mps"
+                and dtype == xp.float64
+            ):
+                continue
+            a = xp_as_array([1.0, 4.0, 16.0], dtype=dtype, xp=xp)
+            result = xp_power(a, 0.5)
+            expected = a**0.5
+            xp_assert_equal(result, expected)
+            assert result.dtype == expected.dtype == a.dtype
+            assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        a = xp_as_array([-1.0, 0.0, np.nan, 4.0, np.nan], xp=xp)
+        mask = xp_as_array([False, False, False, True, True], xp=xp)
+        exponent = xp_as_array([np.nan, -1.0, np.nan, 0.5, 2.0], xp=xp)
+        result = xp_power(a, exponent, where=mask)
+        expected = [1.0, 1.0, 1.0, 2.0, np.nan]
+        broadcast = xp_power(
+            xp_as_array([[0.0], [4.0]], xp=xp),
+            xp_as_array([[-1.0, 0.0, 0.5, np.nan]], xp=xp),
+            where=[[False, False, False, False], [True, True, True, False]],
+        )
+        xp_assert_close(
+            broadcast,
+            [[1.0, 1.0, 1.0, 1.0], [0.25, 1.0, 2.0, 1.0]],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == a.dtype
+        assert getattr(result, "device", None) == getattr(a, "device", None)
+
+        mask = xp_as_array([[False], [True]], xp=xp)
+        host = np.array([1.0, 4.0], dtype=np.float32)
+        result = xp_power(host, 0.5, where=mask)
+        expected = [[1.0, 1.0], [1.0, 2.0]]
+        xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+        assert result.dtype == xp.float32
+        assert getattr(result, "device", None) == getattr(mask, "device", None)
+
+        if xp.__name__ == "torch":
+            a = xp_as_array([-1.0, 4.0], dtype=xp.float32, xp=xp)
+            with xp.device("cpu"):
+                mask = xp_as_array([False, True], xp=xp)
+                result = xp_power(a, 0.5, where=mask)
                 expected = [1.0, 2.0]
-            else:
-                result = function(a, where=mask)
-                inactive = 1.0 if function is xp_sqrt else 0.0
-                expected = [inactive, getattr(np, function.__name__[3:])(4.0)]
-            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
-            assert result.device == a.device
-            assert result.dtype == a.dtype
+                xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                assert result.device == a.device
+                assert result.dtype == a.dtype
 
-    @pytest.mark.parametrize("inactive", [-1.0, np.nan])
-    def test_autodiff(
-        self,
-        xp: ModuleType,
-        autodiff: typing.Callable,
-        function: typing.Callable,
-        inactive: float,
-    ) -> None:
-        """Verify numerical gradients through guarded base and exponent."""
-
-        if function is xp_power:
-            result, gradients, _ = autodiff(
-                lambda a, exponent: function(
-                    a, exponent, where=xp_as_array([False, False, True], xp=xp, like=a)
-                ),
-                [inactive, 0.0, 4.0],
-                [inactive, -1.0, 0.5],
-            )
-            xp_assert_equal(result, [1.0, 1.0, 2.0])
-            xp_assert_close(
-                gradients[0], [0.0, 0.0, 0.25], atol=TOLERANCE_ABSOLUTE_TESTS
-            )
-            xp_assert_close(
-                gradients[1],
-                [0.0, 0.0, 2 * np.log(4.0)],
-                atol=TOLERANCE_ABSOLUTE_TESTS,
-            )
-        else:
-            result, (gradient,), _ = autodiff(
-                lambda a: function(
-                    a, where=xp_as_array([False, False, True], xp=xp, like=a)
-                ),
-                [inactive, 0.0, 4.0],
-            )
-            expected = {
-                xp_log: 0.25,
-                xp_log2: 0.25 / np.log(2.0),
-                xp_log10: 0.25 / np.log(10.0),
-                xp_sqrt: 0.25,
-            }[function]
-            xp_assert_close(
-                gradient, [0.0, 0.0, expected], atol=TOLERANCE_ABSOLUTE_TESTS
-            )
+        if xp.__name__ != "numpy":
+            autodiff = request.getfixturevalue("autodiff")
+            for inactive in (-1.0, np.nan):
+                result, gradients, _ = autodiff(
+                    lambda a, exponent: xp_power(
+                        a,
+                        exponent,
+                        where=xp_as_array([False, False, True], xp=xp, like=a),
+                    ),
+                    [inactive, 0.0, 4.0],
+                    [inactive, -1.0, 0.5],
+                )
+                xp_assert_equal(result, [1.0, 1.0, 2.0])
+                xp_assert_close(
+                    gradients[0], [0.0, 0.0, 0.25], atol=TOLERANCE_ABSOLUTE_TESTS
+                )
+                xp_assert_close(
+                    gradients[1],
+                    [0.0, 0.0, 2 * np.log(4.0)],
+                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                )
 
 
 class TestXpSelect:
@@ -1253,29 +1385,6 @@ class TestXpSelect:
                 result = xp_select([mixed[0]], [mixed[1]], default=mixed[2])
             xp_assert_equal(result, [1.0, 4.0])
             assert getattr(result, "device", None) == getattr(native, "device", None)
-
-
-class TestRuntimeWarningXpFallback:
-    """Define tests for the backend-to-*NumPy* fallback warning."""
-
-    @pytest.mark.parametrize(
-        ("name", "alternative"),
-        [
-            ("xp_interp", "LinearInterpolator"),
-            ("xp_unique", "no generally gradient-preserving equivalent"),
-            ("xp_lstsq", "linalg.lstsq"),
-        ],
-    )
-    def test_runtime_warning_xp_fallback(self, name: str, alternative: str) -> None:
-        """Test that fallback warnings explain graph-safe alternatives."""
-
-        with pytest.warns(
-            ColourRuntimeWarning,
-            match="will not preserve automatic differentiation graphs",
-        ) as warnings:
-            utilities_array._runtime_warning_xp_fallback(name)  # noqa: SLF001
-
-        assert alternative in str(warnings[0].message)
 
 
 class TestXpInterp:
@@ -1345,6 +1454,14 @@ class TestXpInterp:
                 [0.5 + 2j],
                 atol=TOLERANCE_ABSOLUTE_TESTS,
             )
+
+        with pytest.warns(
+            ColourRuntimeWarning,
+            match="will not preserve automatic differentiation graphs",
+        ) as warnings:
+            utilities_array._runtime_warning_xp_fallback("xp_interp")  # noqa: SLF001
+
+        assert "LinearInterpolator" in str(warnings[0].message)
 
 
 class TestXpTrapezoid:
@@ -2021,6 +2138,14 @@ class TestXpLstsq:
                 result = xp_lstsq(np.eye(2, dtype=np.float32), complex_rhs)
             xp_assert_close(result, [2.0 + 1j, 3.0 + 2j], atol=TOLERANCE_ABSOLUTE_TESTS)
 
+        with pytest.warns(
+            ColourRuntimeWarning,
+            match="will not preserve automatic differentiation graphs",
+        ) as warnings:
+            utilities_array._runtime_warning_xp_fallback("xp_lstsq")  # noqa: SLF001
+
+        assert "linalg.lstsq" in str(warnings[0].message)
+
 
 class TestXpIsin:
     """Define :func:`colour.utilities.xp_isin` unit tests."""
@@ -2195,6 +2320,14 @@ class TestXpUnique:
         )
         xp_assert_equal(result, expected)
         xp_assert_equal(indexes, expected_indexes)
+
+        with pytest.warns(
+            ColourRuntimeWarning,
+            match="will not preserve automatic differentiation graphs",
+        ) as warnings:
+            utilities_array._runtime_warning_xp_fallback("xp_unique")  # noqa: SLF001
+
+        assert "no generally gradient-preserving equivalent" in str(warnings[0].message)
 
 
 class TestXpInsert:
@@ -3472,23 +3605,39 @@ class TestToDomain1:
     tests methods.
     """
 
-    def test_to_domain_1(self) -> None:
+    def test_to_domain_1(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.to_domain_1` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(to_domain_1(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(to_domain_1(1)) == 1
 
-        with domain_range_scale("1"):
-            assert float(to_domain_1(1)) == 1
+            with domain_range_scale("1"):
+                assert float(to_domain_1(1)) == 1
 
+            with domain_range_scale("100"):
+                assert float(to_domain_1(1)) == 0.01
+
+            with domain_range_scale("100"):
+                assert float(to_domain_1(1, np.pi)) == 1 / np.pi
+
+            with domain_range_scale("100"):
+                assert to_domain_1(1, dtype=np.float16).dtype == np.float16
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("100"):
-            assert float(to_domain_1(1)) == 0.01
-
-        with domain_range_scale("100"):
-            assert float(to_domain_1(1, np.pi)) == 1 / np.pi
-
-        with domain_range_scale("100"):
-            assert to_domain_1(1, dtype=np.float16).dtype == np.float16
+            expected = to_domain_1(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = to_domain_1(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = to_domain_1(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestToDomain10:
@@ -3497,23 +3646,39 @@ class TestToDomain10:
     tests methods.
     """
 
-    def test_to_domain_10(self) -> None:
+    def test_to_domain_10(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.to_domain_10` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(to_domain_10(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(to_domain_10(1)) == 1
 
+            with domain_range_scale("1"):
+                assert float(to_domain_10(1)) == 10
+
+            with domain_range_scale("100"):
+                assert float(to_domain_10(1)) == 0.1
+
+            with domain_range_scale("100"):
+                assert float(to_domain_10(1, np.pi)) == 1 / np.pi
+
+            with domain_range_scale("100"):
+                assert to_domain_10(1, dtype=np.float16).dtype == np.float16
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("1"):
-            assert float(to_domain_10(1)) == 10
-
-        with domain_range_scale("100"):
-            assert float(to_domain_10(1)) == 0.1
-
-        with domain_range_scale("100"):
-            assert float(to_domain_10(1, np.pi)) == 1 / np.pi
-
-        with domain_range_scale("100"):
-            assert to_domain_10(1, dtype=np.float16).dtype == np.float16
+            expected = to_domain_10(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = to_domain_10(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = to_domain_10(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestToDomain100:
@@ -3522,23 +3687,39 @@ class TestToDomain100:
     tests methods.
     """
 
-    def test_to_domain_100(self) -> None:
+    def test_to_domain_100(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.to_domain_100` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(to_domain_100(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(to_domain_100(1)) == 1
 
+            with domain_range_scale("1"):
+                assert float(to_domain_100(1)) == 100
+
+            with domain_range_scale("100"):
+                assert float(to_domain_100(1)) == 1
+
+            with domain_range_scale("1"):
+                assert float(to_domain_100(1, np.pi)) == np.pi
+
+            with domain_range_scale("100"):
+                assert to_domain_100(1, dtype=np.float16).dtype == np.float16
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("1"):
-            assert float(to_domain_100(1)) == 100
-
-        with domain_range_scale("100"):
-            assert float(to_domain_100(1)) == 1
-
-        with domain_range_scale("1"):
-            assert float(to_domain_100(1, np.pi)) == np.pi
-
-        with domain_range_scale("100"):
-            assert to_domain_100(1, dtype=np.float16).dtype == np.float16
+            expected = to_domain_100(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = to_domain_100(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = to_domain_100(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestToDomainDegrees:
@@ -3547,28 +3728,44 @@ class TestToDomainDegrees:
     tests methods.
     """
 
-    def test_to_domain_degrees(self) -> None:
+    def test_to_domain_degrees(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.to_domain_degrees` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(to_domain_degrees(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(to_domain_degrees(1)) == 1
 
+            with domain_range_scale("1"):
+                assert float(to_domain_degrees(1)) == 360
+
+            with domain_range_scale("100"):
+                assert float(to_domain_degrees(1)) == 3.6
+
+            with domain_range_scale("100"):
+                assert float(to_domain_degrees(1, np.pi)) == np.pi / 100
+
+            with domain_range_scale("100"):
+                assert to_domain_degrees(1, dtype=np.float16).dtype == np.float16
+
+            with domain_range_scale("Reference"):
+                xp_assert_equal(
+                    to_domain_degrees([1.0, 2.0], scale_factor=[360, 720]), [1.0, 2.0]
+                )
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("1"):
-            assert float(to_domain_degrees(1)) == 360
-
-        with domain_range_scale("100"):
-            assert float(to_domain_degrees(1)) == 3.6
-
-        with domain_range_scale("100"):
-            assert float(to_domain_degrees(1, np.pi)) == np.pi / 100
-
-        with domain_range_scale("100"):
-            assert to_domain_degrees(1, dtype=np.float16).dtype == np.float16
-
-        with domain_range_scale("Reference"):
-            xp_assert_equal(
-                to_domain_degrees([1.0, 2.0], scale_factor=[360, 720]), [1.0, 2.0]
-            )
+            expected = to_domain_degrees(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = to_domain_degrees(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = to_domain_degrees(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestToDomainInt:
@@ -3577,26 +3774,44 @@ class TestToDomainInt:
     tests methods.
     """
 
-    def test_to_domain_int(self) -> None:
+    def test_to_domain_int(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.to_domain_int` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(to_domain_int(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(to_domain_int(1)) == 1
 
+            with domain_range_scale("1"):
+                assert float(to_domain_int(1)) == 255
+
+            with domain_range_scale("100"):
+                assert float(to_domain_int(1)) == 2.55
+
+            with domain_range_scale("100"):
+                assert float(to_domain_int(1, 10)) == 10.23
+
+            with domain_range_scale("100"):
+                assert to_domain_int(1, dtype=np.float16).dtype == np.float16
+
+            with domain_range_scale("Reference"):
+                xp_assert_equal(
+                    to_domain_int([1.0, 2.0], bit_depth=[8, 10]), [1.0, 2.0]
+                )
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("1"):
-            assert float(to_domain_int(1)) == 255
-
-        with domain_range_scale("100"):
-            assert float(to_domain_int(1)) == 2.55
-
-        with domain_range_scale("100"):
-            assert float(to_domain_int(1, 10)) == 10.23
-
-        with domain_range_scale("100"):
-            assert to_domain_int(1, dtype=np.float16).dtype == np.float16
-
-        with domain_range_scale("Reference"):
-            xp_assert_equal(to_domain_int([1.0, 2.0], bit_depth=[8, 10]), [1.0, 2.0])
+            expected = to_domain_int(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = to_domain_int(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = to_domain_int(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestFromRange1:
@@ -3605,20 +3820,36 @@ class TestFromRange1:
     tests methods.
     """
 
-    def test_from_range_1(self) -> None:
+    def test_from_range_1(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.from_range_1` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(from_range_1(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(from_range_1(1)) == 1
 
-        with domain_range_scale("1"):
-            assert float(from_range_1(1)) == 1
+            with domain_range_scale("1"):
+                assert float(from_range_1(1)) == 1
 
+            with domain_range_scale("100"):
+                assert float(from_range_1(1)) == 100
+
+            with domain_range_scale("100"):
+                assert float(from_range_1(1, np.pi)) == 1 * np.pi
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("100"):
-            assert float(from_range_1(1)) == 100
-
-        with domain_range_scale("100"):
-            assert float(from_range_1(1, np.pi)) == 1 * np.pi
+            expected = from_range_1(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = from_range_1(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = from_range_1(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestFromRange10:
@@ -3627,20 +3858,36 @@ class TestFromRange10:
     tests methods.
     """
 
-    def test_from_range_10(self) -> None:
+    def test_from_range_10(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.from_range_10` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(from_range_10(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(from_range_10(1)) == 1
 
-        with domain_range_scale("1"):
-            assert float(from_range_10(1)) == 0.1
+            with domain_range_scale("1"):
+                assert float(from_range_10(1)) == 0.1
 
+            with domain_range_scale("100"):
+                assert float(from_range_10(1)) == 10
+
+            with domain_range_scale("100"):
+                assert float(from_range_10(1, np.pi)) == 1 * np.pi
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("100"):
-            assert float(from_range_10(1)) == 10
-
-        with domain_range_scale("100"):
-            assert float(from_range_10(1, np.pi)) == 1 * np.pi
+            expected = from_range_10(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = from_range_10(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = from_range_10(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestFromRange100:
@@ -3649,20 +3896,36 @@ class TestFromRange100:
     tests methods.
     """
 
-    def test_from_range_100(self) -> None:
+    def test_from_range_100(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.from_range_100` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(from_range_100(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(from_range_100(1)) == 1
 
+            with domain_range_scale("1"):
+                assert float(from_range_100(1)) == 0.01
+
+            with domain_range_scale("100"):
+                assert float(from_range_100(1)) == 1
+
+            with domain_range_scale("1"):
+                assert float(from_range_100(1, np.pi)) == 1 / np.pi
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("1"):
-            assert float(from_range_100(1)) == 0.01
-
-        with domain_range_scale("100"):
-            assert float(from_range_100(1)) == 1
-
-        with domain_range_scale("1"):
-            assert float(from_range_100(1, np.pi)) == 1 / np.pi
+            expected = from_range_100(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = from_range_100(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = from_range_100(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestFromRangeDegrees:
@@ -3671,25 +3934,41 @@ class TestFromRangeDegrees:
     tests methods.
     """
 
-    def test_from_range_degrees(self) -> None:
+    def test_from_range_degrees(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.from_range_degrees` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(from_range_degrees(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(from_range_degrees(1)) == 1
 
+            with domain_range_scale("1"):
+                assert float(from_range_degrees(1)) == 1 / 360
+
+            with domain_range_scale("100"):
+                assert float(from_range_degrees(1)) == 1 / 3.6
+
+            with domain_range_scale("100"):
+                assert float(from_range_degrees(1, np.pi)) == 1 / (np.pi / 100)
+
+            with domain_range_scale("Reference"):
+                xp_assert_equal(
+                    from_range_degrees([1.0, 2.0], scale_factor=[360, 720]), [1.0, 2.0]
+                )
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("1"):
-            assert float(from_range_degrees(1)) == 1 / 360
-
-        with domain_range_scale("100"):
-            assert float(from_range_degrees(1)) == 1 / 3.6
-
-        with domain_range_scale("100"):
-            assert float(from_range_degrees(1, np.pi)) == 1 / (np.pi / 100)
-
-        with domain_range_scale("Reference"):
-            xp_assert_equal(
-                from_range_degrees([1.0, 2.0], scale_factor=[360, 720]), [1.0, 2.0]
-            )
+            expected = from_range_degrees(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = from_range_degrees(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = from_range_degrees(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestFromRangeInt:
@@ -3698,26 +3977,44 @@ class TestFromRangeInt:
     tests methods.
     """
 
-    def test_from_range_int(self) -> None:
+    def test_from_range_int(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.common.from_range_int` definition."""
 
-        with domain_range_scale("Reference"):
-            assert float(from_range_int(1)) == 1
+        if xp.__name__ == "numpy":
+            with domain_range_scale("Reference"):
+                assert float(from_range_int(1)) == 1
 
+            with domain_range_scale("1"):
+                assert float(from_range_int(1)) == 1 / 255
+
+            with domain_range_scale("100"):
+                assert float(from_range_int(1)) == 1 / 2.55
+
+            with domain_range_scale("100"):
+                assert float(from_range_int(1, 10)) == 1 / (1023 / 100)
+
+            with domain_range_scale("100"):
+                assert from_range_int(1, dtype=np.float16).dtype == np.float16
+
+            with domain_range_scale("Reference"):
+                xp_assert_equal(
+                    from_range_int([1.0, 2.0], bit_depth=[8, 10]), [1.0, 2.0]
+                )
+
+        host = np.array([0.25, 0.5])
+        native = xp_as_array([8.0, 10.0], xp=xp)
         with domain_range_scale("1"):
-            assert float(from_range_int(1)) == 1 / 255
-
-        with domain_range_scale("100"):
-            assert float(from_range_int(1)) == 1 / 2.55
-
-        with domain_range_scale("100"):
-            assert float(from_range_int(1, 10)) == 1 / (1023 / 100)
-
-        with domain_range_scale("100"):
-            assert from_range_int(1, dtype=np.float16).dtype == np.float16
-
-        with domain_range_scale("Reference"):
-            xp_assert_equal(from_range_int([1.0, 2.0], bit_depth=[8, 10]), [1.0, 2.0])
+            expected = from_range_int(xp_as_array(host, xp=xp), native)
+            with (
+                contextlib.nullcontext() if xp.__name__ != "torch" else xp.device("cpu")
+            ):
+                result = from_range_int(host, native)
+            xp_assert_close(result, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+            assert getattr(result, "device", None) == getattr(native, "device", None)
+        with domain_range_scale("reference"):
+            result = from_range_int(host, native)
+            assert isinstance(result, np.ndarray)
+            xp_assert_equal(result, host)
 
 
 class TestIsNdarrayCopyEnabled:

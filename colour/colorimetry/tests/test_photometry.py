@@ -8,7 +8,6 @@ if typing.TYPE_CHECKING:
     from colour.hints import Callable, ModuleType
 
 import numpy as np
-import pytest
 
 from colour.colorimetry import (
     SDS_ILLUMINANTS,
@@ -34,7 +33,6 @@ __all__ = [
     "TestLuminousFlux",
     "TestLuminousEfficiency",
     "TestLuminousEfficacy",
-    "TestPhotometryAutodiff",
 ]
 
 
@@ -64,6 +62,32 @@ class TestLuminousFlux:
             13090.06759053,
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
+
+    def test_luminous_flux_gradients(self, xp: ModuleType, autodiff: Callable) -> None:
+        """Test that a finite gradient reaches the spectral values."""
+
+        wavelengths = np.arange(360.0, 831.0, 1.0)
+
+        # ``sd.wavelengths`` remains a NumPy axis while ``sd.values`` is a
+        # backend tensor, the exact mixed-namespace case.
+        _result, (gradient,), _inputs = autodiff(
+            lambda values: luminous_flux(SpectralDistribution(values, wavelengths)),
+            np.linspace(0.1, 1.0, wavelengths.size),
+        )
+
+        assert xp.isfinite(gradient).all()
+        assert xp.any(gradient != 0)
+
+        result, (gradient,), inputs = autodiff(
+            lambda values: luminous_flux(
+                sd_ones(SpectralDistribution(values, wavelengths).shape),
+                SpectralDistribution(values, wavelengths),
+            ),
+            np.linspace(0.1, 1.0, wavelengths.size),
+        )
+        assert xp.isfinite(gradient).all()
+        assert xp.any(gradient != 0)
+        assert getattr(result, "device", None) == getattr(inputs[0], "device", None)
 
 
 class TestLuminousEfficiency:
@@ -95,6 +119,36 @@ class TestLuminousEfficiency:
             0.51080919,
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
+
+    def test_luminous_efficiency_gradients(
+        self, xp: ModuleType, autodiff: Callable
+    ) -> None:
+        """Test that a finite gradient reaches the spectral values."""
+
+        wavelengths = np.arange(360.0, 831.0, 1.0)
+
+        # ``sd.wavelengths`` remains a NumPy axis while ``sd.values`` is a
+        # backend tensor, the exact mixed-namespace case.
+        _result, (gradient,), _inputs = autodiff(
+            lambda values: luminous_efficiency(
+                SpectralDistribution(values, wavelengths)
+            ),
+            np.linspace(0.1, 1.0, wavelengths.size),
+        )
+
+        assert xp.isfinite(gradient).all()
+        assert xp.any(gradient != 0)
+
+        result, (gradient,), inputs = autodiff(
+            lambda values: luminous_efficiency(
+                sd_ones(SpectralDistribution(values, wavelengths).shape),
+                SpectralDistribution(values, wavelengths),
+            ),
+            np.linspace(0.1, 1.0, wavelengths.size),
+        )
+        assert xp.isfinite(gradient).all()
+        assert xp.any(gradient != 0)
+        assert getattr(result, "device", None) == getattr(inputs[0], "device", None)
 
 
 class TestLuminousEfficacy:
@@ -133,25 +187,8 @@ class TestLuminousEfficacy:
             float(luminous_efficacy(sd)), 683.00000000, atol=TOLERANCE_ABSOLUTE_TESTS
         )
 
-
-class TestPhotometryAutodiff:
-    """
-    Define automatic differentiation regression tests for the
-    :mod:`colour.colorimetry.photometry` module.
-
-    An ordinary :class:`colour.SpectralDistribution` carrying backend values but
-    a NumPy wavelength axis previously detached through
-    :func:`colour.utilities.xp_trapezoid`, whose NumPy fallback dropped the
-    automatic differentiation graph.
-    """
-
-    @pytest.mark.parametrize(
-        "function",
-        [luminous_flux, luminous_efficiency, luminous_efficacy],
-        ids=lambda function: function.__name__,
-    )
-    def test_autodiff_photometry(
-        self, xp: ModuleType, autodiff: Callable, function: Callable
+    def test_luminous_efficacy_gradients(
+        self, xp: ModuleType, autodiff: Callable
     ) -> None:
         """Test that a finite gradient reaches the spectral values."""
 
@@ -160,7 +197,7 @@ class TestPhotometryAutodiff:
         # ``sd.wavelengths`` remains a NumPy axis while ``sd.values`` is a
         # backend tensor, the exact mixed-namespace case.
         _result, (gradient,), _inputs = autodiff(
-            lambda values: function(SpectralDistribution(values, wavelengths)),
+            lambda values: luminous_efficacy(SpectralDistribution(values, wavelengths)),
             np.linspace(0.1, 1.0, wavelengths.size),
         )
 
@@ -168,7 +205,7 @@ class TestPhotometryAutodiff:
         assert xp.any(gradient != 0)
 
         result, (gradient,), inputs = autodiff(
-            lambda values: function(
+            lambda values: luminous_efficacy(
                 sd_ones(SpectralDistribution(values, wavelengths).shape),
                 SpectralDistribution(values, wavelengths),
             ),

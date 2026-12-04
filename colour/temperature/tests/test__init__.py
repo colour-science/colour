@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import typing
+from functools import partial
 
 if typing.TYPE_CHECKING:
     from colour.hints import ModuleType
@@ -36,15 +37,17 @@ __all__ = [
 class TestUv_to_CCT:
     """Define :func:`colour.temperature.uv_to_CCT` definition unit tests."""
 
+    _locus_cases = (
+        ("Krystek 1985", [0.20047203, 0.31029290], 6504.389416),
+        ("Planck 1900", [0.20042808, 0.31033343], 6504.000071),
+    )
+
     # Float32 chromaticity rounding shifts the inverse by a few millikelvins.
     @pytest.mark.mps_tolerance_absolute(0.01)
     def test_locus_methods_uv_to_CCT(self, xp: ModuleType) -> None:
         """Test locus-only methods return correlated colour temperature."""
 
-        for method, uv_data, expected in (
-            ("Krystek 1985", [0.20047203, 0.31029290], 6504.389416),
-            ("Planck 1900", [0.20042808, 0.31033343], 6504.000071),
-        ):
+        for method, uv_data, expected in self._locus_cases:
             uv = xp_as_array(uv_data, xp=xp)
             CCT = uv_to_CCT(uv, method=method)
 
@@ -57,28 +60,16 @@ class TestUv_to_CCT:
             if getattr(uv, "device", None) is not None:
                 assert CCT.device == uv.device
 
-    @pytest.mark.parametrize(
-        ("method", "uv"),
-        [
-            ("Krystek 1985", [0.20047203, 0.31029290]),
-            ("Planck 1900", [0.20042808, 0.31033343]),
-        ],
-    )
-    def test_locus_methods_uv_to_CCT_autodiff(
-        self,
-        xp: ModuleType,
-        autodiff: typing.Callable,
-        method: str,
-        uv: list[float],
+    def test_locus_methods_uv_to_CCT_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
     ) -> None:
         """Test locus-only methods preserve automatic differentiation."""
 
-        _CCT, (gradient,), _inputs = autodiff(
-            lambda value: uv_to_CCT(value, method=method), uv
-        )
+        for method, uv, _expected in self._locus_cases:
+            _CCT, (gradient,), _inputs = autodiff(partial(uv_to_CCT, method=method), uv)
 
-        assert xp.isfinite(gradient).all()
-        assert xp.any(gradient != 0)
+            assert xp.isfinite(gradient).all()
+            assert xp.any(gradient != 0)
 
 
 class TestCCT_to_uv:
@@ -112,49 +103,25 @@ class TestCCT_to_uv:
             if getattr(CCT, "device", None) is not None:
                 assert uv.device == CCT.device
 
-    @pytest.mark.parametrize("method", ["Krystek 1985", "Planck 1900"])
-    def test_locus_methods_CCT_to_uv_autodiff(
-        self, xp: ModuleType, autodiff: typing.Callable, method: str
+            for invalid_CCT in ([6504.0, 0.003], [6504.0, float("nan")]):
+                with pytest.warns(
+                    ColourUsageWarning,
+                    match="Correlated colour temperature must be finite",
+                ):
+                    CCT_to_uv(invalid_CCT, method=method)
+
+    def test_locus_methods_CCT_to_uv_gradients(
+        self, xp: ModuleType, autodiff: typing.Callable
     ) -> None:
         """Test locus-only methods preserve automatic differentiation."""
 
-        _uv, (gradient,), _inputs = autodiff(
-            lambda value: CCT_to_uv(value, method=method), 6504.0
-        )
-
-        assert xp.isfinite(gradient).all()
-        assert gradient != 0
-
-    def test_CCT_to_uv_cuda_device(self, xp: ModuleType) -> None:
-        """Test locus-only methods retain the selected CUDA device."""
-
-        CCT = xp_as_array([4000.0, 7000.0], xp=xp)
-        device = getattr(CCT, "device", None)
-        if not (
-            getattr(device, "type", None) == "cuda"
-            or getattr(device, "platform", None) == "gpu"
-        ):
-            pytest.skip("The test requires a CUDA backend variant.")
-
         for method in ("Krystek 1985", "Planck 1900"):
-            uv = CCT_to_uv(CCT, method=method)
+            _uv, (gradient,), _inputs = autodiff(
+                partial(CCT_to_uv, method=method), 6504.0
+            )
 
-            assert uv.device == device
-
-    @pytest.mark.parametrize("method", ["Krystek 1985", "Planck 1900"])
-    @pytest.mark.parametrize(
-        "CCT",
-        [[6504.0, 0.003], [6504.0, float("nan")]],
-        ids=["implausibly-low", "non-finite"],
-    )
-    def test_domain_CCT_to_uv(self, method: str, CCT: list[float]) -> None:
-        """Test locus-only methods warn for invalid temperatures."""
-
-        with pytest.warns(
-            ColourUsageWarning,
-            match="Correlated colour temperature must be finite",
-        ):
-            CCT_to_uv(CCT, method=method)
+            assert xp.isfinite(gradient).all()
+            assert gradient != 0
 
 
 class TestXy_to_CCT:

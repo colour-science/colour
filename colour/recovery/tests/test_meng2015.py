@@ -19,9 +19,11 @@ from colour.colorimetry import (
     sd_to_XYZ_integration,
 )
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
-from colour.recovery import XYZ_to_sd_Meng2015
+from colour.recovery import XYZ_to_sd, XYZ_to_sd_Meng2015
 from colour.utilities import (
+    ColourUsageWarning,
     domain_range_scale,
+    is_numpy_namespace,
     xp_as_array,
     xp_assert_close,
 )
@@ -59,6 +61,14 @@ class TestXYZ_to_sd_Meng2015:
         """Test :func:`colour.recovery.meng2015.XYZ_to_sd_Meng2015` definition."""
 
         XYZ = xp_as_array([0.20654008, 0.12197225, 0.05136952], xp=xp)
+
+        if not is_numpy_namespace(xp):
+            with pytest.warns(
+                ColourUsageWarning,
+                match='method="Gaussian" or method="Mallett 2019"',
+            ):
+                XYZ_to_sd(XYZ, "Meng 2015", cmfs=self._cmfs, illuminant=self._sd_D65)
+
         xp_assert_close(
             sd_to_XYZ_integration(
                 XYZ_to_sd_Meng2015(XYZ, self._cmfs, self._sd_D65),

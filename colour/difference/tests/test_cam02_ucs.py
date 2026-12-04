@@ -45,9 +45,7 @@ class TestDelta_E_Luo2006:
     tests methods.
     """
 
-    def test_delta_E_Luo2006(
-        self, xp: ModuleType, request: pytest.FixtureRequest
-    ) -> None:
+    def test_delta_E_Luo2006(self, xp: ModuleType) -> None:
         """Test :func:`colour.difference.cam02_ucs.delta_E_Luo2006` definition."""
 
         xp_assert_close(
@@ -125,30 +123,92 @@ class TestDelta_E_Luo2006:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
+    def test_delta_E_CAM02LCD(
+        self, xp: ModuleType, request: pytest.FixtureRequest
+    ) -> None:
+        """Test mixed-namespace operands and gradients through each input."""
+
         host_1 = np.array([[40.0, 10.0, 20.0], [50.0, 12.0, 22.0]])
         host_2 = np.array([[42.0, 11.0, 19.0], [51.0, 13.0, 23.0]])
-        for function in (delta_E_CAM02LCD, delta_E_CAM02SCD, delta_E_CAM02UCS):
-            expected = function(host_1, host_2)
-            for index in (0, 1):
-                native = xp_as_array((host_1, host_2)[index], xp=xp)
-                arguments = [host_1, host_2]
-                arguments[index] = native
-                with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
-                    actual = function(*arguments)
-                    assert array_namespace(actual) is array_namespace(native)
-                    assert getattr(actual, "device", None) == getattr(
-                        native, "device", None
+        expected = delta_E_CAM02LCD(host_1, host_2)
+        for index in (0, 1):
+            native = xp_as_array((host_1, host_2)[index], xp=xp)
+            arguments = [host_1, host_2]
+            arguments[index] = native
+            with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+                actual = delta_E_CAM02LCD(*arguments)
+                assert array_namespace(actual) is array_namespace(native)
+                assert getattr(actual, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                if xp.__name__ != "numpy":
+                    autodiff = request.getfixturevalue("autodiff")
+                    autodiff(
+                        lambda value, index=index: delta_E_CAM02LCD(
+                            value if index == 0 else host_1,
+                            value if index == 1 else host_2,
+                        ),
+                        native,
                     )
-                    xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
-                    if xp.__name__ != "numpy":
-                        autodiff = request.getfixturevalue("autodiff")
-                        autodiff(
-                            lambda value, index=index, function=function: function(
-                                value if index == 0 else host_1,
-                                value if index == 1 else host_2,
-                            ),
-                            native,
-                        )
+
+    def test_delta_E_CAM02SCD(
+        self, xp: ModuleType, request: pytest.FixtureRequest
+    ) -> None:
+        """Test mixed-namespace operands and gradients through each input."""
+
+        host_1 = np.array([[40.0, 10.0, 20.0], [50.0, 12.0, 22.0]])
+        host_2 = np.array([[42.0, 11.0, 19.0], [51.0, 13.0, 23.0]])
+        expected = delta_E_CAM02SCD(host_1, host_2)
+        for index in (0, 1):
+            native = xp_as_array((host_1, host_2)[index], xp=xp)
+            arguments = [host_1, host_2]
+            arguments[index] = native
+            with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+                actual = delta_E_CAM02SCD(*arguments)
+                assert array_namespace(actual) is array_namespace(native)
+                assert getattr(actual, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                if xp.__name__ != "numpy":
+                    autodiff = request.getfixturevalue("autodiff")
+                    autodiff(
+                        lambda value, index=index: delta_E_CAM02SCD(
+                            value if index == 0 else host_1,
+                            value if index == 1 else host_2,
+                        ),
+                        native,
+                    )
+
+    def test_delta_E_CAM02UCS(
+        self, xp: ModuleType, request: pytest.FixtureRequest
+    ) -> None:
+        """Test mixed-namespace operands and gradients through each input."""
+
+        host_1 = np.array([[40.0, 10.0, 20.0], [50.0, 12.0, 22.0]])
+        host_2 = np.array([[42.0, 11.0, 19.0], [51.0, 13.0, 23.0]])
+        expected = delta_E_CAM02UCS(host_1, host_2)
+        for index in (0, 1):
+            native = xp_as_array((host_1, host_2)[index], xp=xp)
+            arguments = [host_1, host_2]
+            arguments[index] = native
+            with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+                actual = delta_E_CAM02UCS(*arguments)
+                assert array_namespace(actual) is array_namespace(native)
+                assert getattr(actual, "device", None) == getattr(
+                    native, "device", None
+                )
+                xp_assert_close(actual, expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                if xp.__name__ != "numpy":
+                    autodiff = request.getfixturevalue("autodiff")
+                    autodiff(
+                        lambda value, index=index: delta_E_CAM02UCS(
+                            value if index == 0 else host_1,
+                            value if index == 1 else host_2,
+                        ),
+                        native,
+                    )
 
     def test_n_dimensional_delta_E_Luo2006(self, xp: ModuleType) -> None:
         """

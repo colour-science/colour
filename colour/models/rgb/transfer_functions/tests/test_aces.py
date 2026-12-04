@@ -371,9 +371,7 @@ class TestLogDecoding_ACEScc:
 log_decoding_ACEScc` definition unit tests methods.
     """
 
-    def test_log_decoding_ACEScc(
-        self, xp: ModuleType, request: pytest.FixtureRequest
-    ) -> None:
+    def test_log_decoding_ACEScc(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.models.rgb.transfer_functions.aces.\
 log_decoding_ACEScc` definition.
@@ -413,20 +411,42 @@ log_decoding_ACEScc` definition.
             [65504, 65504],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
-        for decoder in (log_decoding, cctf_decoding):
-            xp_assert_close(
-                decoder(saturated, function="ACEScc"),
-                [65504, 65504],
-                atol=TOLERANCE_ABSOLUTE_TESTS,
+
+    def test_log_decoding_ACEScc_dispatch(
+        self, xp: ModuleType, request: pytest.FixtureRequest
+    ) -> None:
+        """Test that the ACEScc dispatcher preserves saturation and its gradient."""
+
+        saturated = xp_as_array([10.0, 100.0], xp=xp)
+        xp_assert_close(
+            log_decoding(saturated, function="ACEScc"),
+            [65504, 65504],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+        if xp.__name__ != "numpy":
+            _result, (gradient,), _inputs = request.getfixturevalue("autodiff")(
+                lambda value: log_decoding(value, function="ACEScc"),
+                xp_as_array([0.18, 0.5, 10.0, 100.0], xp=xp),
             )
-            if xp.__name__ != "numpy":
-                _result, (gradient,), _inputs = request.getfixturevalue("autodiff")(
-                    lambda value, decoder=decoder: decoder(value, function="ACEScc"),
-                    xp_as_array([0.18, 0.5, 10.0, 100.0], xp=xp),
-                )
-                xp_assert_close(
-                    gradient[-2:], [0.0, 0.0], atol=TOLERANCE_ABSOLUTE_TESTS
-                )
+            xp_assert_close(gradient[-2:], [0.0, 0.0], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_cctf_decoding_ACEScc_dispatch(
+        self, xp: ModuleType, request: pytest.FixtureRequest
+    ) -> None:
+        """Test that the ACEScc dispatcher preserves saturation and its gradient."""
+
+        saturated = xp_as_array([10.0, 100.0], xp=xp)
+        xp_assert_close(
+            cctf_decoding(saturated, function="ACEScc"),
+            [65504, 65504],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+        if xp.__name__ != "numpy":
+            _result, (gradient,), _inputs = request.getfixturevalue("autodiff")(
+                lambda value: cctf_decoding(value, function="ACEScc"),
+                xp_as_array([0.18, 0.5, 10.0, 100.0], xp=xp),
+            )
+            xp_assert_close(gradient[-2:], [0.0, 0.0], atol=TOLERANCE_ABSOLUTE_TESTS)
 
     def test_n_dimensional_log_decoding_ACEScc(self, xp: ModuleType) -> None:
         """

@@ -43,6 +43,7 @@ __status__ = "Development"
 __all__ = [
     "TestCctfEncoding",
     "TestCctfDecoding",
+    "TestTransferFunctionBranches",
     "TestTransferFunctions",
 ]
 
@@ -53,9 +54,7 @@ class TestCctfEncoding:
     definition unit tests methods.
     """
 
-    def test_raise_exception_cctf_encoding(
-        self, xp: ModuleType, request: pytest.FixtureRequest
-    ) -> None:
+    def test_raise_exception_cctf_encoding(self) -> None:
         """
         Test :func:`colour.models.rgb.transfer_functions.aces.\
 log_encoding_ACESproxy` definition raised exception.
@@ -66,81 +65,195 @@ log_encoding_ACESproxy` definition raised exception.
         with pytest.warns(ColourUsageWarning):
             cctf_encoding(0.18, function="ITU-R BT.2100 PQ")
 
-        # Safeguards must preserve NaN propagation on selected branches.
-        for name, kwargs in [
-            ("log_encoding_ACEScc", {}),
-            ("log_encoding_ACEScct", {}),
-            ("log_encoding_NLog", {}),
-            ("exponent_function_basic", {"exponent": 2.2, "style": "basicMirrorFwd"}),
-            ("exponent_function_basic", {"exponent": 2.2, "style": "basicMirrorRev"}),
-        ]:
-            result = getattr(transfer, name)(
-                xp_as_array([float("nan")], xp=xp), **kwargs
-            )
-            assert bool(xp.all(xp.isnan(result)))
 
-        if xp.__name__ != "numpy":
-            autodiff = request.getfixturevalue("autodiff")
-            for name, value, slope, kwargs in [
-                ("log_encoding_ARRILogC3", -0.052272 / 5.555556, 5.367655, {}),
-                (
-                    "log_encoding_ARRILogC4",
-                    -64 / ((2**18 - 16) / 117.45),
-                    8.803033210331753,
-                    {},
-                ),
-                (
-                    "oetf_BlackmagicFilmGeneration5",
-                    -0.005494072432257808,
-                    8.283605932402494,
-                    {},
-                ),
-                ("oetf_DaVinciIntermediate", -0.0075, 10.44426855, {}),
-                ("log_encoding_DJIDLog", -0.0108 / 0.9892, 6.025, {}),
-                ("log_encoding_FLog", -0.009468 / 0.555556, 8.735631, {}),
-                ("log_encoding_LLog", -0.008846153846153846, 8, {}),
-                ("log_encoding_VLog", -0.00873, 5.6, {}),
-                (
-                    "log_encoding_SLog",
-                    -0.037584,
-                    5 * 876 / 1023,
-                    {"in_reflection": False},
-                ),
-                (
-                    "log_encoding_FilmLightTLog",
-                    -0.0057048244042473785,
-                    16.1843764896659,
-                    {},
-                ),
-                (
-                    "log_encoding_Log3G10",
-                    -0.01,
-                    0.224282 * 155.975327 / math.log(10),
-                    {"method": "v2"},
-                ),
-            ] + [
-                (
-                    name,
-                    sign / coefficient,
-                    slope * coefficient / (2 * math.log(10)) * scale,
-                    {"method": method, "in_reflection": False},
-                )
-                for name, coefficient, slopes in [
-                    ("log_encoding_CanonLog", 10.1596, (0.529136, 0.45310179)),
-                    ("log_encoding_CanonLog2", 87.09937546, (0.281863093, 0.24136077)),
-                    ("log_encoding_CanonLog3", 14.98325, (0.42889912, 0.36726845)),
-                ]
-                for method, slope, scale in [
-                    ("v1", slopes[0], 876 / 1023),
-                    ("v1.2", slopes[1], 1),
-                ]
-                for sign in (-1, 1)
-            ]:
-                function = getattr(transfer, name)
+class TestTransferFunctionBranches:
+    """Test individual transfer functions at safeguarded branches."""
+
+    def test_log_encoding_ACEScc_nan(self, xp: ModuleType) -> None:
+        """Test that the safeguarded branches propagate ``NaN``."""
+
+        result = transfer.log_encoding_ACEScc(xp_as_array([float("nan")], xp=xp))
+        assert bool(xp.all(xp.isnan(result)))
+
+    def test_log_encoding_ACEScct_nan(self, xp: ModuleType) -> None:
+        """Test that the safeguarded branches propagate ``NaN``."""
+
+        result = transfer.log_encoding_ACEScct(xp_as_array([float("nan")], xp=xp))
+        assert bool(xp.all(xp.isnan(result)))
+
+    def test_log_encoding_NLog_nan(self, xp: ModuleType) -> None:
+        """Test that the safeguarded branches propagate ``NaN``."""
+
+        result = transfer.log_encoding_NLog(xp_as_array([float("nan")], xp=xp))
+        assert bool(xp.all(xp.isnan(result)))
+
+    def test_exponent_function_basic_nan(self, xp: ModuleType) -> None:
+        """Test that the safeguarded branches propagate ``NaN``."""
+
+        result = transfer.exponent_function_basic(
+            xp_as_array([float("nan")], xp=xp), exponent=2.2, style="basicMirrorFwd"
+        )
+        assert bool(xp.all(xp.isnan(result)))
+        result = transfer.exponent_function_basic(
+            xp_as_array([float("nan")], xp=xp), exponent=2.2, style="basicMirrorRev"
+        )
+        assert bool(xp.all(xp.isnan(result)))
+
+    def test_log_encoding_ARRILogC3_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.log_encoding_ARRILogC3, [-0.052272 / 5.555556]
+        )
+        xp_assert_close(gradient, [5.367655], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_ARRILogC4_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.log_encoding_ARRILogC4, [-64 / ((2**18 - 16) / 117.45)]
+        )
+        xp_assert_close(gradient, [8.803033210331753], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_oetf_BlackmagicFilmGeneration5_gradients(
+        self, autodiff: typing.Callable
+    ) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.oetf_BlackmagicFilmGeneration5, [-0.005494072432257808]
+        )
+        xp_assert_close(gradient, [8.283605932402494], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_oetf_DaVinciIntermediate_gradients(
+        self, autodiff: typing.Callable
+    ) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.oetf_DaVinciIntermediate, [-0.0075]
+        )
+        xp_assert_close(gradient, [10.44426855], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_DJIDLog_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.log_encoding_DJIDLog, [-0.0108 / 0.9892]
+        )
+        xp_assert_close(gradient, [6.025], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_FLog_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.log_encoding_FLog, [-0.009468 / 0.555556]
+        )
+        xp_assert_close(gradient, [8.735631], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_LLog_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.log_encoding_LLog, [-0.008846153846153846]
+        )
+        xp_assert_close(gradient, [8], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_VLog_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(transfer.log_encoding_VLog, [-0.00873])
+        xp_assert_close(gradient, [5.6], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_SLog_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            partial(transfer.log_encoding_SLog, in_reflection=False), [-0.037584]
+        )
+        xp_assert_close(gradient, [5 * 876 / 1023], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_FilmLightTLog_gradients(
+        self, autodiff: typing.Callable
+    ) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            transfer.log_encoding_FilmLightTLog, [-0.0057048244042473785]
+        )
+        xp_assert_close(gradient, [16.1843764896659], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_Log3G10_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at the branch boundary."""
+
+        _result, (gradient,), _inputs = autodiff(
+            partial(transfer.log_encoding_Log3G10, method="v2"), [-0.01]
+        )
+        xp_assert_close(
+            gradient,
+            [0.224282 * 155.975327 / math.log(10)],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
+    def test_log_encoding_CanonLog_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at both branch boundaries for each version."""
+
+        coefficient = 10.1596
+        for method, slope, scale in (
+            ("v1", 0.529136, 876 / 1023),
+            ("v1.2", 0.45310179, 1),
+        ):
+            for sign in (-1, 1):
                 _result, (gradient,), _inputs = autodiff(
-                    partial(function, **kwargs), [value]
+                    partial(
+                        transfer.log_encoding_CanonLog,
+                        method=method,
+                        in_reflection=False,
+                    ),
+                    [sign / coefficient],
                 )
-                xp_assert_close(gradient, [slope], atol=TOLERANCE_ABSOLUTE_TESTS)
+                expected = slope * coefficient / (2 * math.log(10)) * scale
+                xp_assert_close(gradient, [expected], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_CanonLog2_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at both branch boundaries for each version."""
+
+        coefficient = 87.09937546
+        for method, slope, scale in (
+            ("v1", 0.281863093, 876 / 1023),
+            ("v1.2", 0.24136077, 1),
+        ):
+            for sign in (-1, 1):
+                _result, (gradient,), _inputs = autodiff(
+                    partial(
+                        transfer.log_encoding_CanonLog2,
+                        method=method,
+                        in_reflection=False,
+                    ),
+                    [sign / coefficient],
+                )
+                expected = slope * coefficient / (2 * math.log(10)) * scale
+                xp_assert_close(gradient, [expected], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_log_encoding_CanonLog3_gradients(self, autodiff: typing.Callable) -> None:
+        """Test the gradient at both branch boundaries for each version."""
+
+        coefficient = 14.98325
+        for method, slope, scale in (
+            ("v1", 0.42889912, 876 / 1023),
+            ("v1.2", 0.36726845, 1),
+        ):
+            for sign in (-1, 1):
+                _result, (gradient,), _inputs = autodiff(
+                    partial(
+                        transfer.log_encoding_CanonLog3,
+                        method=method,
+                        in_reflection=False,
+                    ),
+                    [sign / coefficient],
+                )
+                expected = slope * coefficient / (2 * math.log(10)) * scale
+                xp_assert_close(gradient, [expected], atol=TOLERANCE_ABSOLUTE_TESTS)
 
 
 class TestCctfDecoding:

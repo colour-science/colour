@@ -42,8 +42,6 @@ from colour.utilities import (
 )
 
 if typing.TYPE_CHECKING:
-    import torch
-
     from colour.hints import Any, Callable, ModuleType
 
 __author__ = "Colour Developers"
@@ -120,59 +118,6 @@ def test_detect_backend_numpy() -> None:
     assert detect_backend([0.0, 1.0], 2.0) == "numpy"
 
 
-# ``x``, ``y`` per interpolator; 2.5 is in-range and off-knot for both datasets.
-_INTERPOLATOR_CASES = [
-    ("linear", LinearInterpolator, _X, _Y),
-    ("nearest", NearestNeighbourInterpolator, _X, _Y),
-    ("null", NullInterpolator, _X, _Y),
-    ("sprague", SpragueInterpolator, _X_UNIFORM, _Y_UNIFORM),
-    ("cubic", CubicSplineInterpolator, _X, _Y),
-    ("pchip", PchipInterpolator, _X, _Y),
-    # The kernel (convolution) interpolator assumes uniformly spaced data.
-    ("kernel", KernelInterpolator, _X_UNIFORM, _Y_UNIFORM),
-]
-
-
-@pytest.mark.parametrize(
-    ("interpolator_type", "x", "y"),
-    [pytest.param(t, x, y, id=i) for i, t, x, y in _INTERPOLATOR_CASES],
-)
-def test_scalar_query(
-    backend: tuple[str, Callable[[Any], Any]],
-    interpolator_type: type,
-    x: np.ndarray,
-    y: np.ndarray,
-) -> None:
-    """Test that a 0-d (scalar) query returns a 0-d result."""
-
-    _name, cast = backend
-
-    interpolator = interpolator_type(cast(x), cast(y))
-    result = interpolator(cast(2.5))
-
-    assert as_ndarray(result).shape == ()
-
-
-@pytest.mark.parametrize(
-    ("interpolator_type", "x", "y"),
-    [pytest.param(t, x, y, id=i) for i, t, x, y in _INTERPOLATOR_CASES],
-)
-def test_empty_query(
-    backend: tuple[str, Callable[[Any], Any]],
-    interpolator_type: type,
-    x: np.ndarray,
-    y: np.ndarray,
-) -> None:
-    """Test that an empty (size-0) query returns an empty result."""
-
-    _name, cast = backend
-
-    interpolator = interpolator_type(cast(x), cast(y))
-    result = interpolator(cast(np.array([])))
-
-    assert as_ndarray(result).shape == (0,)
-
-
 def test_cubic_spline_matches_scipy(
     backend: tuple[str, Callable[[Any], Any]],
 ) -> None:
@@ -189,6 +134,201 @@ def test_cubic_spline_matches_scipy(
         reference,
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.001,
     )
+
+    x, y = _X, _Y
+    interpolator = CubicSplineInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(2.5))).shape == ()
+
+    interpolator = CubicSplineInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(np.array([])))).shape == (0,)
+
+    for requested_dtype in (np.float32, np.float64):
+        interpolator = CubicSplineInterpolator(cast(x), cast(y), dtype=requested_dtype)
+
+        dtype = (
+            np.float32
+            if str(getattr(interpolator.x, "device", "")).startswith("mps")
+            else requested_dtype
+        )
+        assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
+
+        if name == "jax":
+            for x_dtype, y_dtype in (
+                (np.float32, np.float64),
+                (np.float64, np.float32),
+            ):
+                knots = cast(x.astype(x_dtype))
+                ordinates = cast(y.astype(y_dtype))
+                mixed = CubicSplineInterpolator(knots, ordinates)
+                expected_dtype = np.result_type(x_dtype, y_dtype)
+                assert as_ndarray(mixed.x).dtype == expected_dtype
+                assert as_ndarray(mixed.y).dtype == expected_dtype
+                xp_assert_close(
+                    mixed(2.5),
+                    CubicSplineInterpolator(x, y)(2.5),
+                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                )
+                mixed = CubicSplineInterpolator(
+                    cast(x.astype(np.float32)), cast(y.astype(np.float32))
+                )
+                mixed.y = ordinates
+                mixed.x = knots
+                assert as_ndarray(mixed.x).dtype == expected_dtype
+                assert as_ndarray(mixed.y).dtype == expected_dtype
+                xp_assert_close(
+                    mixed(2.5),
+                    CubicSplineInterpolator(x, y)(2.5),
+                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                )
+
+        if name == "torch" and dtype == np.float64:
+            import torch  # noqa: PLC0415
+
+            original_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+            try:
+                precise_x = [1.0 + i * 1e-8 for i in range(6)]
+                precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
+                precise = CubicSplineInterpolator(
+                    precise_x, precise_y, dtype=np.float64
+                )
+                assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
+                xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
+                query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
+                expected = CubicSplineInterpolator(np.array(precise_x), np.arange(6.0))(
+                    float(query)
+                )
+                xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                implicit = CubicSplineInterpolator(precise_x, precise_y)
+                xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
+                precise.x = precise_x
+                precise.y = [float(i) + 1e-8 for i in range(6)]
+                xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
+            finally:
+                torch.set_default_dtype(original_dtype)
+
+        # Host views must remain valid in mixed constructors, setters and queries.
+        x_view = np.asarray(x)[::-1].copy()[::-1]
+        y_view = np.asarray(y)[::-1]
+        query_view = np.array([2.5, 2.5])[::-1]
+        # Compare views with contiguous data on the same backend: this checks
+        # layout handling independently of platform-specific float32 rounding.
+        reference = CubicSplineInterpolator(
+            cast(np.ascontiguousarray(x_view)),
+            cast(np.ascontiguousarray(y_view)),
+            dtype=dtype,
+        )(cast(np.ascontiguousarray(query_view)))
+        host_reference = CubicSplineInterpolator(
+            np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
+        )(np.ascontiguousarray(query_view))
+        for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
+            viewed = CubicSplineInterpolator(knots, values, dtype=dtype)
+            xp_assert_close(
+                viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            viewed.x = x_view
+            viewed.y = y_view
+            # Both sources are now host arrays, so dispatch selects NumPy.
+            assert isinstance(viewed.x, np.ndarray)
+            xp_assert_close(
+                viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+
+    # Host knots and queries must stay with accelerator-resident ordinates.
+    if name == "torch" and (device := cast(y).device).type != "cpu":
+        torch = pytest.importorskip("torch")
+        device_y = torch.as_tensor(y.astype(np.float32), device=device)
+        interpolator = CubicSplineInterpolator(x, device_y, dtype=np.float32)
+        query = torch.as_tensor(x[1:-1].astype(np.float32), device=device)
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        interpolator.x = x
+        interpolator.y = device_y.clone()
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+    # Reassigning knots must rebuild dispatched and standalone interpolators.
+    module = importlib.import_module(f"colour.algebra.interpolation.backends.{name}")
+
+    new_x = _X_UNIFORM * 2.0
+    query = cast(np.array([5.0]))
+    reference = CubicSplineInterpolator(cast(new_x), cast(_Y_UNIFORM))
+
+    dispatching = CubicSplineInterpolator(cast(_X_UNIFORM), cast(_Y_UNIFORM))
+    standalone = getattr(module, CubicSplineInterpolator.__name__)(
+        cast(_X_UNIFORM), cast(_Y_UNIFORM)
+    )
+    for interp in (dispatching, standalone):
+        interp.x = cast(new_x)
+        xp_assert_close(
+            as_ndarray(interp(query)),
+            as_ndarray(reference(query)),
+            atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
+        )
+
+        invalid_x = [new_x[:-1], np.array(1.0), new_x[None, :]]
+        duplicates = new_x.copy()
+        duplicates[2] = duplicates[1]
+        invalid_x.append(duplicates)
+        invalid_y = [_Y_UNIFORM[:-1], np.append(_Y_UNIFORM, 1.0), np.array(1.0)]
+
+        # The dispatcher and standalone native classes both retain their last
+        # valid data and evaluation after a rejected replacement.
+        if interp is dispatching or name != "numpy":
+            expected_x = as_ndarray(interp.x).copy()
+            expected_y = as_ndarray(interp.y).copy()
+            expected = as_ndarray(interp(query)).copy()
+            for attribute, replacements in (("x", invalid_x), ("y", invalid_y)):
+                for values in replacements:
+                    with pytest.raises(
+                        (ValueError, TypeError, IndexError, ZeroDivisionError)
+                    ):
+                        setattr(interp, attribute, cast(values))
+                    xp_assert_equal(interp.x, expected_x)
+                    xp_assert_equal(interp.y, expected_y)
+                    xp_assert_close(interp(query), expected)
+
+        if interp is dispatching or name != "numpy":
+            strict = type(interp)(cast(new_x), cast(_Y_UNIFORM), assume_sorted=True)
+            expected = as_ndarray(strict(query)).copy()
+            with pytest.raises(ValueError):
+                strict.x = cast(new_x[::-1].copy())
+            xp_assert_equal(strict.x, new_x)
+            xp_assert_close(strict(query), expected)
+        # Default cubic sorting remains supported by data setters.
+        interp.x = cast(new_x[::-1].copy())
+        sorted_reference = CubicSplineInterpolator(
+            cast(new_x[::-1].copy()), cast(_Y_UNIFORM)
+        )
+        xp_assert_close(interp(query), sorted_reference(query))
+        values = _Y_UNIFORM.copy()
+        values[2] = np.nan
+        interp.y = cast(values)
+        assert np.all(np.isnan(as_ndarray(interp(query))))
+
+    native_module = importlib.import_module(
+        f"colour.algebra.interpolation.backends.{name}"
+    )
+    host_module = importlib.import_module("colour.algebra.interpolation.backends.numpy")
+    native_properties = {
+        member
+        for member, value in inspect.getmembers(native_module.CubicSplineInterpolator)
+        if isinstance(value, property)
+    }
+    host_properties = {
+        member
+        for member, value in inspect.getmembers(host_module.CubicSplineInterpolator)
+        if isinstance(value, property)
+    }
+    assert "dtype" in host_properties
+    assert native_properties == host_properties, native_properties ^ host_properties
 
 
 def test_cubic_spline_rank_2(
@@ -233,11 +373,567 @@ def test_pchip_matches_scipy(
         atol=TOLERANCE_ABSOLUTE_TESTS,
     )
 
+    x, y = _X, _Y
+    interpolator = PchipInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(2.5))).shape == ()
+
+    interpolator = PchipInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(np.array([])))).shape == (0,)
+
+    for requested_dtype in (np.float32, np.float64):
+        interpolator = PchipInterpolator(cast(x), cast(y), dtype=requested_dtype)
+
+        dtype = (
+            np.float32
+            if str(getattr(interpolator.x, "device", "")).startswith("mps")
+            else requested_dtype
+        )
+        assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
+
+        if name == "torch" and dtype == np.float64:
+            import torch  # noqa: PLC0415
+
+            original_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+            try:
+                precise_x = [1.0 + i * 1e-8 for i in range(6)]
+                precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
+                precise = PchipInterpolator(precise_x, precise_y, dtype=np.float64)
+                assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
+                xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
+                query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
+                expected = PchipInterpolator(np.array(precise_x), np.arange(6.0))(
+                    float(query)
+                )
+                xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                implicit = PchipInterpolator(precise_x, precise_y)
+                xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
+                precise.x = precise_x
+                precise.y = [float(i) + 1e-8 for i in range(6)]
+                xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
+            finally:
+                torch.set_default_dtype(original_dtype)
+
+        # Host views must remain valid in mixed constructors, setters and queries.
+        x_view = np.asarray(x)[::-1].copy()[::-1]
+        y_view = np.asarray(y)[::-1]
+        query_view = np.array([2.5, 2.5])[::-1]
+        # Compare views with contiguous data on the same backend: this checks
+        # layout handling independently of platform-specific float32 rounding.
+        reference = PchipInterpolator(
+            cast(np.ascontiguousarray(x_view)),
+            cast(np.ascontiguousarray(y_view)),
+            dtype=dtype,
+        )(cast(np.ascontiguousarray(query_view)))
+        host_reference = PchipInterpolator(
+            np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
+        )(np.ascontiguousarray(query_view))
+        for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
+            viewed = PchipInterpolator(knots, values, dtype=dtype)
+            xp_assert_close(
+                viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            viewed.x = x_view
+            viewed.y = y_view
+            # Both sources are now host arrays, so dispatch selects NumPy.
+            assert isinstance(viewed.x, np.ndarray)
+            xp_assert_close(
+                viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+
+        # Nonuniform intervals distinguish the harmonic-mean weights when
+        # either adjacent secant is much smaller than its neighbour.
+        devices = [None]
+        if name == "torch":
+            import torch  # noqa: PLC0415
+
+            devices = [torch.device("cpu")]
+            if dtype == np.float32 and torch.backends.mps.is_available():
+                devices.append(torch.device("mps"))
+
+        for device in devices:
+
+            def native_pchip(a: Any, device_: Any = device, dtype_: Any = dtype) -> Any:
+                if name == "torch":
+                    return torch.as_tensor(
+                        a, dtype=getattr(torch, np.dtype(dtype_).name), device=device_
+                    )
+                return cast(a).astype(dtype_)
+
+            for grid in ([0.0, 1.0, 3.0], [0.0, 1.0, 2.0]):
+                for raw, interval_index in (
+                    ([-1e20, -1.0, 0.0], 1),
+                    ([0.0, 1.0, 1e20], 0),
+                    ([1e20, 1.0, 0.0], 1),
+                    ([0.0, -1.0, -1e20], 0),
+                    ([0.0, 1.0, 3.0], 0),
+                    ([0.0, 2.0, 1.0], 1),
+                    ([0.0, 0.0, 1.0], 1),
+                ):
+                    rounded = np.asarray(raw, dtype=dtype).astype(np.float64)
+                    knots = native_pchip(grid)
+                    ordinates = native_pchip(rounded)
+                    control = scipy.interpolate.PchipInterpolator(grid, rounded)
+                    left, right = grid[interval_index : interval_index + 2]
+                    points = left + np.array([0.25, 0.5]) * (right - left)
+                    magnitude = max(1.0, float(np.max(np.abs(control(points)))))
+                    query_scale = (right - left) / 2
+                    for query_values in (points[0], points.reshape(1, 2)):
+                        query = native_pchip(query_values)
+                        with (
+                            torch.device("cpu")
+                            if name == "torch"
+                            else contextlib.nullcontext()
+                        ):
+                            actual = PchipInterpolator(knots, ordinates, dtype=dtype)
+                            for order in range(4):
+                                result = actual(query, nu=order)
+                                assert result.shape == np.shape(query_values)
+                                assert result.dtype == ordinates.dtype
+                                assert getattr(result, "device", None) == getattr(
+                                    ordinates, "device", None
+                                )
+                                xp_assert_close(
+                                    as_ndarray(result).astype(np.float64)
+                                    * query_scale**order
+                                    / magnitude,
+                                    control(query_values, nu=order)
+                                    * query_scale**order
+                                    / magnitude,
+                                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                                    err_msg=f"{grid=} {raw=} {order=}",
+                                )
+                        if name == "numpy":
+                            continue
+
+                        # Normalize ordinate perturbations component-wise: a
+                        # unit direction must resolve both the 1e20 and unit
+                        # ordinates without changing the active slope branch.
+                        scales = np.maximum(np.abs(rounded), 1.0)
+                        parameters = native_pchip(rounded / scales)
+                        native_scales = native_pchip(scales)
+                        # Canonical interval coordinates keep query tangents
+                        # comparable across the unequal interval widths.
+                        query = native_pchip((query_values - left) / query_scale - 1)
+
+                        def normalized_pchip(
+                            parameters_: Any,
+                            query_: Any,
+                            knots_: Any = knots,
+                            scales_: Any = native_scales,
+                            magnitude_: float = magnitude,
+                            left_: float = left,
+                            query_scale_: float = query_scale,
+                            dtype_: Any = dtype,
+                        ) -> Any:
+                            return (
+                                PchipInterpolator(
+                                    knots_, parameters_ * scales_, dtype=dtype_
+                                )(left_ + (query_ + 1) * query_scale_)
+                                / magnitude_
+                            )
+
+                        with (
+                            torch.device("cpu")
+                            if name == "torch"
+                            else contextlib.nullcontext()
+                        ):
+                            if name == "torch":
+                                parameters = parameters.clone().requires_grad_(True)
+                                query = query.clone().requires_grad_(True)
+                                gradients = [
+                                    torch.autograd.grad(
+                                        normalized_pchip(parameters, query).sum(),
+                                        (parameters, query),
+                                    )
+                                ]
+                            else:
+                                import jax  # noqa: PLC0415
+                                import jax.numpy as jnp  # noqa: PLC0415
+
+                                def objective(parameters_: Any, query_: Any) -> Any:
+                                    return jnp.sum(
+                                        normalized_pchip(parameters_, query_)
+                                    )
+
+                                gradients = [
+                                    differentiate(objective, argnums=(0, 1))(
+                                        parameters, query
+                                    )
+                                    for differentiate in (jax.jacfwd, jax.jacrev)
+                                ]
+                        expected_query = (
+                            control(query_values, nu=1) * query_scale / magnitude
+                        )
+                        # A plateau's ordinate Jacobian is not defined at the
+                        # branch boundary; query derivatives remain defined.
+                        expected_parameters = []
+                        step = 1e-4
+                        for index in range(3):
+                            perturbation = np.zeros(3)
+                            perturbation[index] = step * scales[index]
+                            plus = scipy.interpolate.PchipInterpolator(
+                                grid, rounded + perturbation
+                            )(query_values)
+                            minus = scipy.interpolate.PchipInterpolator(
+                                grid, rounded - perturbation
+                            )(query_values)
+                            expected_parameters.append(
+                                np.sum(plus - minus) / (2 * step * magnitude)
+                            )
+                        for gradient_y, gradient_query in gradients:
+                            assert (
+                                getattr(gradient_y, "device", None) == parameters.device
+                            )
+                            assert (
+                                getattr(gradient_query, "device", None) == query.device
+                            )
+                            if raw[0] != raw[1]:
+                                xp_assert_close(
+                                    gradient_y,
+                                    expected_parameters,
+                                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                                    err_msg=f"{grid=} {raw=}",
+                                )
+                            xp_assert_close(
+                                gradient_query,
+                                expected_query,
+                                atol=TOLERANCE_ABSOLUTE_TESTS,
+                                err_msg=f"{grid=} {raw=}",
+                            )
+
+        if dtype == np.float32:
+            # Reference calculations use the exact rounded float32 ordinates in
+            # float64, so the comparison does not hide input quantization.
+            knots = np.arange(6, dtype=np.float32)
+            queries = np.array([1.25, 2.5], dtype=np.float32)
+            offset_values = (2e38 + np.arange(6) * 1e36).astype(np.float32)
+            profiles = (
+                np.full(6, 2e38, dtype=np.float32),
+                offset_values,
+                np.full(6, 1e36, dtype=np.float32),
+                np.array([-2e38, -1e38, 0, 1e38, 2e38, 2.5e38], dtype=np.float32),
+            )
+            devices: list[Any] = [None]
+            if name == "torch":
+                import torch  # noqa: PLC0415
+
+                devices = [torch.device("cpu")]
+                if torch.backends.mps.is_available():
+                    devices.append(torch.device("mps"))
+
+            for device in devices:
+
+                def native(a: Any, device_: Any = device) -> Any:
+                    if name == "torch":
+                        return torch.as_tensor(a, dtype=torch.float32, device=device_)
+                    result = cast(a)
+                    return result.astype(np.float32) if name == "jax" else result
+
+                for values in profiles:
+                    expected = PchipInterpolator(knots, values, dtype=np.float64)(
+                        queries
+                    )
+                    ordinates = native(values)
+                    large = PchipInterpolator(native(knots), ordinates)
+                    result = large(native(queries))
+                    assert result.dtype == ordinates.dtype
+                    assert getattr(result, "device", None) == getattr(
+                        ordinates, "device", None
+                    )
+                    xp_assert_close(
+                        as_ndarray(result) / 1e38,
+                        as_ndarray(expected) / 1e38,
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+
+                if name == "numpy":
+                    continue
+
+                # A scalar objective avoids overflowing a sum of large outputs;
+                # raw ordinate derivatives remain ordinary interpolation weights.
+                query = native(np.float32(1.25))
+                ordinates = native(offset_values)
+                x_native = native(knots)
+
+                def evaluate(values: Any, point: Any, knots_: Any = x_native) -> Any:
+                    return PchipInterpolator(knots_, values)(point)
+
+                values_64 = offset_values.astype(np.float64)
+                step = 1e31
+                weights = []
+                for index in range(len(values_64)):
+                    perturbation = np.zeros_like(values_64)
+                    perturbation[index] = step
+                    weights.append(
+                        (
+                            PchipInterpolator(
+                                knots, values_64 + perturbation, dtype=np.float64
+                            )(1.25)
+                            - PchipInterpolator(
+                                knots, values_64 - perturbation, dtype=np.float64
+                            )(1.25)
+                        )
+                        / (2 * step)
+                    )
+                query_derivative = scipy.interpolate.PchipInterpolator(
+                    knots, values_64
+                )(1.25, nu=1)
+                if name == "torch":
+                    ordinates = ordinates.clone().requires_grad_(True)
+                    query = query.clone().requires_grad_(True)
+                    offset_result = PchipInterpolator(x_native, ordinates)(query)
+                    gradients = [torch.autograd.grad(offset_result, (ordinates, query))]
+                else:
+                    import jax  # noqa: PLC0415
+
+                    gradients = [
+                        jax.jacfwd(evaluate, argnums=(0, 1))(ordinates, query),
+                        jax.jacrev(evaluate, argnums=(0, 1))(ordinates, query),
+                    ]
+                for gradient_y, gradient_query in gradients:
+                    assert getattr(gradient_y, "device", None) == ordinates.device
+                    assert getattr(gradient_query, "device", None) == query.device
+                    xp_assert_close(gradient_y, weights, atol=TOLERANCE_ABSOLUTE_TESTS)
+                    xp_assert_close(
+                        as_ndarray(gradient_query) / 1e36,
+                        query_derivative / 1e36,
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+
+                # Tiny/huge adjacent slopes must not invert an underflowed
+                # ratio. The weights follow from the Hermite basis at t=1/2.
+                slope_cases = (
+                    ([0, 1, 2], [0, 1e-20, 1e38], 0.5, [0.75, 0.25, 0], 1e-20),
+                    ([0, 1, 2], [-1e38, -1e-20, 0], 1.5, [0, 0.25, 0.75], 1e-20),
+                    ([0, 1, 2], [0, 1e-20, 2e-20], 0.5, [0.375, 0.75, -0.125], 1e-20),
+                    ([0, 1, 2], [0, 1e20, 2e20], 0.5, [0.375, 0.75, -0.125], 1e20),
+                    ([0, 1, 2], [-2e38, 0, 2e38], 0.5, [0.375, 0.75, -0.125], 1e38),
+                    ([0, 1, 3], [0, 2e38, -2e38], 0.5, [1 / 3, 0.6875, -1 / 48], 1e38),
+                    ([0, 1, 2], [0, 1e-35, 1e38], 0.5, [0.75, 0.25, 0], 1e-35),
+                    ([0, 1, 2], [1e-35, 1e38, 2e38], 0.0, [1, 0, 0], 1e-35),
+                    ([0, 1, 2], [2e38, 1e38, 1e-35], 2.0, [0, 0, 1], 1e-35),
+                    ([0, 1, 2], [-2e38, 1e-35, 2e38], 1.0, [0, 1, 0], 1e-35),
+                )
+                peak_cases = []
+                for span in (np.float32(1), np.float32(1e-6)):
+                    grid = (np.arange(3, dtype=np.float32) * span).tolist()
+                    points = (
+                        float(span * np.float32(0.75)),
+                        float(span),
+                        float(span * np.float32(1.25)),
+                        float(np.nextafter(span, np.float32(0))),
+                        float(np.nextafter(span, np.float32(2))),
+                    )
+                    if span != 1:
+                        # Away from this narrow peak the true query derivative
+                        # exceeds float32; keep representable knot/neighbor
+                        # controls.
+                        points = points[1:2] + points[3:]
+                    for point in points:
+                        t = point / float(span)
+                        if t <= 1:
+                            weights = [
+                                0.5 * t**3 - 1.5 * t + 1,
+                                -(t**2) + 2 * t,
+                                -0.5 * t**3 + t**2 - 0.5 * t,
+                            ]
+                        else:
+                            u = t - 1
+                            weights = [
+                                0.5 * (u**3 - u**2),
+                                1 - u**2,
+                                -0.5 * u**3 + 1.5 * u**2,
+                            ]
+                        peak_cases.append(
+                            (grid, [-2e38, 2e38, -2e38], point, weights, 1e38)
+                        )
+                slope_cases = (*slope_cases, *peak_cases)
+                for grid, raw, point, expected_weights, magnitude in slope_cases:
+                    rounded = np.asarray(raw, dtype=np.float32)
+                    ordinates = native(rounded)
+                    query = native(np.float32(point))
+                    short_knots = native(np.asarray(grid, dtype=np.float32))
+
+                    def pchip(
+                        values: Any, point: Any, knots_: Any = short_knots
+                    ) -> Any:
+                        return PchipInterpolator(knots_, values)(point)
+
+                    control = scipy.interpolate.PchipInterpolator(
+                        grid, rounded.astype(np.float64)
+                    )
+                    value = pchip(ordinates, query)
+                    assert getattr(value, "device", None) == ordinates.device
+                    # At an exact knot the supplied ordinate is the oracle;
+                    # even float64 polynomial evaluation can cancel tiny values.
+                    expected_value = (
+                        float(
+                            rounded[
+                                next(
+                                    index
+                                    for index, knot in enumerate(grid)
+                                    if point == knot
+                                )
+                            ]
+                        )
+                        if point in grid
+                        else control(point)
+                    )
+                    xp_assert_close(
+                        as_ndarray(value).astype(np.float64) / magnitude,
+                        expected_value / magnitude,
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+                    for order in (1, 2, 3):
+                        expected = control(point, nu=order)
+                        if abs(expected) <= np.finfo(np.float32).max:
+                            derivative = PchipInterpolator(short_knots, ordinates)(
+                                query, nu=order
+                            )
+                            xp_assert_close(
+                                as_ndarray(derivative).astype(np.float64) / magnitude,
+                                expected / magnitude,
+                                atol=TOLERANCE_ABSOLUTE_TESTS,
+                                err_msg=f"{grid=} {raw=} {point=} {order=}",
+                            )
+                    if name == "torch":
+                        ordinates = ordinates.clone().requires_grad_(True)
+                        query = query.clone().requires_grad_(True)
+                        gradients = [
+                            torch.autograd.grad(
+                                pchip(ordinates, query), (ordinates, query)
+                            )
+                        ]
+                    else:
+                        gradients = [
+                            jax.jacfwd(pchip, argnums=(0, 1))(ordinates, query),
+                            jax.jacrev(pchip, argnums=(0, 1))(ordinates, query),
+                        ]
+                    for gradient_y, gradient_query in gradients:
+                        assert getattr(gradient_y, "device", None) == ordinates.device
+                        assert getattr(gradient_query, "device", None) == query.device
+                        xp_assert_close(
+                            gradient_y,
+                            expected_weights,
+                            atol=TOLERANCE_ABSOLUTE_TESTS,
+                            err_msg=f"{grid=} {raw=} {point=}",
+                        )
+                        query_reference = control(point, nu=1)
+                        query_scale = magnitude
+                        if raw[0] == raw[2] == -raw[1]:
+                            span = float(grid[1])
+                            query_reference = (
+                                -4 * float(rounded[1]) * (point - span) / span**2
+                            )
+                            query_scale = (
+                                abs(query_reference) if query_reference else magnitude
+                            )
+                        xp_assert_close(
+                            as_ndarray(gradient_query).astype(np.float64) / query_scale,
+                            query_reference / query_scale,
+                            atol=TOLERANCE_ABSOLUTE_TESTS,
+                            err_msg=f"{grid=} {raw=} {point=}",
+                        )
+
+    # Host knots and queries must stay with accelerator-resident ordinates.
+    if name == "torch" and (device := cast(y).device).type != "cpu":
+        torch = pytest.importorskip("torch")
+        device_y = torch.as_tensor(y.astype(np.float32), device=device)
+        interpolator = PchipInterpolator(x, device_y, dtype=np.float32)
+        query = torch.as_tensor(x[1:-1].astype(np.float32), device=device)
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        interpolator.x = x
+        interpolator.y = device_y.clone()
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+    # Reassigning knots must rebuild dispatched and standalone interpolators.
+    module = importlib.import_module(f"colour.algebra.interpolation.backends.{name}")
+
+    new_x = _X_UNIFORM * 2.0
+    query = cast(np.array([5.0]))
+    reference = PchipInterpolator(cast(new_x), cast(_Y_UNIFORM))
+
+    dispatching = PchipInterpolator(cast(_X_UNIFORM), cast(_Y_UNIFORM))
+    standalone = getattr(module, PchipInterpolator.__name__)(
+        cast(_X_UNIFORM), cast(_Y_UNIFORM)
+    )
+    for interp in (dispatching, standalone):
+        interp.x = cast(new_x)
+        xp_assert_close(
+            as_ndarray(interp(query)),
+            as_ndarray(reference(query)),
+            atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
+        )
+
+        invalid_x = [new_x[:-1], np.array(1.0), new_x[None, :]]
+        duplicates = new_x.copy()
+        duplicates[2] = duplicates[1]
+        invalid_x.append(duplicates)
+        invalid_y = [_Y_UNIFORM[:-1], np.append(_Y_UNIFORM, 1.0), np.array(1.0)]
+        invalid_x.append(new_x[::-1].copy())
+        for nonfinite in (float("nan"), float("inf"), -float("inf")):
+            knots = new_x.copy()
+            knots[-1] = nonfinite
+            values = _Y_UNIFORM.copy()
+            values[2] = nonfinite
+            invalid_x.append(knots)
+            invalid_y.append(values)
+
+        # The dispatcher and standalone native classes both retain their last
+        # valid data and evaluation after a rejected replacement.
+        if interp is dispatching or name != "numpy":
+            expected_x = as_ndarray(interp.x).copy()
+            expected_y = as_ndarray(interp.y).copy()
+            expected = as_ndarray(interp(query)).copy()
+            for attribute, replacements in (("x", invalid_x), ("y", invalid_y)):
+                for values in replacements:
+                    with pytest.raises(
+                        (ValueError, TypeError, IndexError, ZeroDivisionError)
+                    ):
+                        setattr(interp, attribute, cast(values))
+                    xp_assert_equal(interp.x, expected_x)
+                    xp_assert_equal(interp.y, expected_y)
+                    xp_assert_close(interp(query), expected)
+
+        if name != "numpy":
+            for extrapolate in (False, None):
+                interp.extrapolate = extrapolate
+                interp.y = cast(_Y_UNIFORM)
+                assert interp.extrapolate is extrapolate
+                assert np.all(np.isnan(as_ndarray(interp(cast(new_x[-1] + 1)))))
+
+    native_module = importlib.import_module(
+        f"colour.algebra.interpolation.backends.{name}"
+    )
+    host_module = importlib.import_module("colour.algebra.interpolation.backends.numpy")
+    native_properties = {
+        member
+        for member, value in inspect.getmembers(native_module.PchipInterpolator)
+        if isinstance(value, property)
+    }
+    host_properties = {
+        member
+        for member, value in inspect.getmembers(host_module.PchipInterpolator)
+        if isinstance(value, property)
+    }
+    assert "dtype" in host_properties
+    assert native_properties == host_properties, native_properties ^ host_properties
+
 
 def test_y_setter(backend: tuple[str, Callable[[Any], Any]]) -> None:
     """Test that assigning ``y`` re-solves the interpolant."""
 
-    _name, cast = backend
+    name, cast = backend
     interpolator = CubicSplineInterpolator(cast(_X), cast(_Y))
 
     y_new = np.cos(0.9 * _X)
@@ -250,11 +946,27 @@ def test_y_setter(backend: tuple[str, Callable[[Any], Any]]) -> None:
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.001,
     )
 
+    if name != "numpy":
+        with array_api_enable(True):
+            interpolator = LinearInterpolator(_X, _Y)  # *NumPy* data.
+            assert interpolator.backend == "numpy"
+
+            interpolator.y = cast(_Y)
+            assert interpolator.backend == name
+
+            reference = LinearInterpolator(cast(_X), cast(_Y))
+            query = cast(np.array([2.5]))
+            xp_assert_close(
+                as_ndarray(interpolator(query)),
+                as_ndarray(reference(query)),
+                atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
+            )
+
 
 def test_x_setter(backend: tuple[str, Callable[[Any], Any]]) -> None:
     """Test that assigning ``x`` rebuilds the interpolant and shifts evaluation."""
 
-    _name, cast = backend
+    name, cast = backend
     interpolator = LinearInterpolator(cast(_X), cast(_Y))
 
     x_new = _X * 2.0
@@ -267,6 +979,22 @@ def test_x_setter(backend: tuple[str, Callable[[Any], Any]]) -> None:
         as_ndarray(reference),
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.001,
     )
+
+    if name != "numpy":
+        with array_api_enable(True):
+            interpolator = LinearInterpolator(_X, _Y)  # *NumPy* data.
+            assert interpolator.backend == "numpy"
+
+            interpolator.x = cast(_X)
+            assert interpolator.backend == name
+
+            reference = LinearInterpolator(cast(_X), cast(_Y))
+            query = cast(np.array([2.5]))
+            xp_assert_close(
+                as_ndarray(interpolator(query)),
+                as_ndarray(reference(query)),
+                atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
+            )
 
 
 def test_kernel_setters(
@@ -300,7 +1028,7 @@ def test_null_setters(backend: tuple[str, Callable[[Any], Any]]) -> None:
     through :meth:`__getattr__` and was silently ignored by evaluation.
     """
 
-    _name, cast = backend
+    name, cast = backend
     interpolator = NullInterpolator(cast(_X), cast(_Y))
 
     interpolator.default = 42.0
@@ -313,6 +1041,16 @@ def test_null_setters(backend: tuple[str, Callable[[Any], Any]]) -> None:
     # A query away from any knot does not match within tolerance: the default.
     off_knot = np.array([_X[0] + 0.123])
     xp_assert_close(as_ndarray(interpolator(cast(off_knot))), 42.0)
+
+    if name != "numpy":
+        with array_api_enable(True):
+            interpolator = NullInterpolator(_X, _Y)  # *NumPy* data.
+            interpolator.default = 7.0
+            assert interpolator.backend == "numpy"
+
+            interpolator.x = cast(_X)  # Switch to the framework backend.
+            assert interpolator.backend == name
+            assert float(interpolator.default) == 7.0
 
 
 def test_setattr_rejects_shadowing(
@@ -386,13 +1124,127 @@ def test_linear(backend: tuple[str, Callable[[Any], Any]]) -> None:
         interpolator(cast(_X_E)), 2 * reference, atol=TOLERANCE_ABSOLUTE_TESTS
     )
 
+    x, y = _X, _Y
+    interpolator = LinearInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(2.5))).shape == ()
+
+    interpolator = LinearInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(np.array([])))).shape == (0,)
+
+    for requested_dtype in (np.float32, np.float64):
+        interpolator = LinearInterpolator(cast(x), cast(y), dtype=requested_dtype)
+
+        dtype = (
+            np.float32
+            if str(getattr(interpolator.x, "device", "")).startswith("mps")
+            else requested_dtype
+        )
+        assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
+
+        if name == "torch" and dtype == np.float64:
+            import torch  # noqa: PLC0415
+
+            original_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+            try:
+                precise_x = [1.0 + i * 1e-8 for i in range(6)]
+                precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
+                precise = LinearInterpolator(precise_x, precise_y, dtype=np.float64)
+                assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
+                xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
+                query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
+                expected = LinearInterpolator(np.array(precise_x), np.arange(6.0))(
+                    float(query)
+                )
+                xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                implicit = LinearInterpolator(precise_x, precise_y)
+                xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
+                precise.x = precise_x
+                precise.y = [float(i) + 1e-8 for i in range(6)]
+                xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
+            finally:
+                torch.set_default_dtype(original_dtype)
+
+        # Host views must remain valid in mixed constructors, setters and queries.
+        x_view = np.asarray(x)[::-1].copy()[::-1]
+        y_view = np.asarray(y)[::-1]
+        query_view = np.array([2.5, 2.5])[::-1]
+        # Compare views with contiguous data on the same backend: this checks
+        # layout handling independently of platform-specific float32 rounding.
+        reference = LinearInterpolator(
+            cast(np.ascontiguousarray(x_view)),
+            cast(np.ascontiguousarray(y_view)),
+            dtype=dtype,
+        )(cast(np.ascontiguousarray(query_view)))
+        host_reference = LinearInterpolator(
+            np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
+        )(np.ascontiguousarray(query_view))
+        for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
+            viewed = LinearInterpolator(knots, values, dtype=dtype)
+            xp_assert_close(
+                viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            viewed.x = x_view
+            viewed.y = y_view
+            # Both sources are now host arrays, so dispatch selects NumPy.
+            assert isinstance(viewed.x, np.ndarray)
+            xp_assert_close(
+                viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+
+    # Host knots and queries must stay with accelerator-resident ordinates.
+    if name == "torch" and (device := cast(y).device).type != "cpu":
+        torch = pytest.importorskip("torch")
+        device_y = torch.as_tensor(y.astype(np.float32), device=device)
+        interpolator = LinearInterpolator(x, device_y, dtype=np.float32)
+        query = torch.as_tensor(x[1:-1].astype(np.float32), device=device)
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        interpolator.x = x
+        interpolator.y = device_y.clone()
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+    positional_dtype = LinearInterpolator(cast(_X), cast(_Y), np.float32)
+    assert as_ndarray(positional_dtype.x).dtype == np.dtype(np.float32)
+
+    with pytest.raises(ValueError):
+        LinearInterpolator(cast(_X), cast(_Y[:-1]))
+
+    with pytest.raises(ValueError):
+        LinearInterpolator(cast(np.stack([_X, _X])), cast(_Y))
+
+    native_module = importlib.import_module(
+        f"colour.algebra.interpolation.backends.{name}"
+    )
+    host_module = importlib.import_module("colour.algebra.interpolation.backends.numpy")
+    native_properties = {
+        member
+        for member, value in inspect.getmembers(native_module.LinearInterpolator)
+        if isinstance(value, property)
+    }
+    host_properties = {
+        member
+        for member, value in inspect.getmembers(host_module.LinearInterpolator)
+        if isinstance(value, property)
+    }
+    assert "dtype" in host_properties
+    assert native_properties == host_properties, native_properties ^ host_properties
+
 
 def test_nearest_neighbour(
     backend: tuple[str, Callable[[Any], Any]],
 ) -> None:
     """Test the dispatching nearest-neighbour interpolator."""
 
-    _name, cast = backend
+    name, cast = backend
     query = np.array([0.3, 1.2, 2.6, 4.9])
     reference = NearestNeighbourInterpolator(_X, _Y)(query)
     xp_assert_close(
@@ -401,11 +1253,133 @@ def test_nearest_neighbour(
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.001,
     )
 
+    x, y = _X, _Y
+    interpolator = NearestNeighbourInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(2.5))).shape == ()
+
+    interpolator = NearestNeighbourInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(np.array([])))).shape == (0,)
+
+    for requested_dtype in (np.float32, np.float64):
+        interpolator = NearestNeighbourInterpolator(
+            cast(x), cast(y), dtype=requested_dtype
+        )
+
+        dtype = (
+            np.float32
+            if str(getattr(interpolator.x, "device", "")).startswith("mps")
+            else requested_dtype
+        )
+        assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
+
+        if name == "torch" and dtype == np.float64:
+            import torch  # noqa: PLC0415
+
+            original_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+            try:
+                precise_x = [1.0 + i * 1e-8 for i in range(6)]
+                precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
+                precise = NearestNeighbourInterpolator(
+                    precise_x, precise_y, dtype=np.float64
+                )
+                assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
+                xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
+                query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
+                expected = NearestNeighbourInterpolator(
+                    np.array(precise_x), np.arange(6.0)
+                )(float(query))
+                xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                implicit = NearestNeighbourInterpolator(precise_x, precise_y)
+                xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
+                precise.x = precise_x
+                precise.y = [float(i) + 1e-8 for i in range(6)]
+                xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
+            finally:
+                torch.set_default_dtype(original_dtype)
+
+        # Host views must remain valid in mixed constructors, setters and queries.
+        x_view = np.asarray(x)[::-1].copy()[::-1]
+        y_view = np.asarray(y)[::-1]
+        query_view = np.array([2.5, 2.5])[::-1]
+        # Compare views with contiguous data on the same backend: this checks
+        # layout handling independently of platform-specific float32 rounding.
+        reference = NearestNeighbourInterpolator(
+            cast(np.ascontiguousarray(x_view)),
+            cast(np.ascontiguousarray(y_view)),
+            dtype=dtype,
+        )(cast(np.ascontiguousarray(query_view)))
+        host_reference = NearestNeighbourInterpolator(
+            np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
+        )(np.ascontiguousarray(query_view))
+        for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
+            viewed = NearestNeighbourInterpolator(knots, values, dtype=dtype)
+            xp_assert_close(
+                viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            viewed.x = x_view
+            viewed.y = y_view
+            # Both sources are now host arrays, so dispatch selects NumPy.
+            assert isinstance(viewed.x, np.ndarray)
+            xp_assert_close(
+                viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+
+    # Host knots and queries must stay with accelerator-resident ordinates.
+    if name == "torch" and (device := cast(y).device).type != "cpu":
+        torch = pytest.importorskip("torch")
+        device_y = torch.as_tensor(y.astype(np.float32), device=device)
+        interpolator = NearestNeighbourInterpolator(x, device_y, dtype=np.float32)
+        query = torch.as_tensor(x[1:-1].astype(np.float32), device=device)
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        interpolator.x = x
+        interpolator.y = device_y.clone()
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+    positional_dtype = NearestNeighbourInterpolator(cast(_X), cast(_Y), np.float32)
+    assert as_ndarray(positional_dtype.x).dtype == np.dtype(np.float32)
+
+    with pytest.raises(ValueError):
+        NearestNeighbourInterpolator(cast(_X), cast(_Y[:-1]))
+
+    with pytest.raises(ValueError):
+        NearestNeighbourInterpolator(cast(np.stack([_X, _X])), cast(_Y))
+
+    native_module = importlib.import_module(
+        f"colour.algebra.interpolation.backends.{name}"
+    )
+    host_module = importlib.import_module("colour.algebra.interpolation.backends.numpy")
+    native_properties = {
+        member
+        for member, value in inspect.getmembers(
+            native_module.NearestNeighbourInterpolator
+        )
+        if isinstance(value, property)
+    }
+    host_properties = {
+        member
+        for member, value in inspect.getmembers(
+            host_module.NearestNeighbourInterpolator
+        )
+        if isinstance(value, property)
+    }
+    assert "dtype" in host_properties
+    assert native_properties == host_properties, native_properties ^ host_properties
+
 
 def test_null(backend: tuple[str, Callable[[Any], Any]]) -> None:
     """Test the dispatching null interpolator."""
 
-    _name, cast = backend
+    name, cast = backend
     query = np.array([0.0, 0.5, 1.1, 2.0])  # 0.0, 1.1, 2.0 are knots
     reference = NullInterpolator(_X, _Y)(query)
     xp_assert_close(
@@ -413,6 +1387,117 @@ def test_null(backend: tuple[str, Callable[[Any], Any]]) -> None:
         as_ndarray(reference),
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.001,
     )
+
+    x, y = _X, _Y
+    interpolator = NullInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(2.5))).shape == ()
+
+    interpolator = NullInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(np.array([])))).shape == (0,)
+
+    for requested_dtype in (np.float32, np.float64):
+        interpolator = NullInterpolator(cast(x), cast(y), dtype=requested_dtype)
+
+        dtype = (
+            np.float32
+            if str(getattr(interpolator.x, "device", "")).startswith("mps")
+            else requested_dtype
+        )
+        assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
+
+        if name == "torch" and dtype == np.float64:
+            import torch  # noqa: PLC0415
+
+            original_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+            try:
+                precise_x = [1.0 + i * 1e-8 for i in range(6)]
+                precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
+                precise = NullInterpolator(precise_x, precise_y, dtype=np.float64)
+                assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
+                xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
+                query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
+                expected = NullInterpolator(np.array(precise_x), np.arange(6.0))(
+                    float(query)
+                )
+                xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                implicit = NullInterpolator(precise_x, precise_y)
+                xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
+                precise.x = precise_x
+                precise.y = [float(i) + 1e-8 for i in range(6)]
+                xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
+            finally:
+                torch.set_default_dtype(original_dtype)
+
+        # Host views must remain valid in mixed constructors, setters and queries.
+        x_view = np.asarray(x)[::-1].copy()[::-1]
+        y_view = np.asarray(y)[::-1]
+        query_view = np.array([2.5, 2.5])[::-1]
+        # Compare views with contiguous data on the same backend: this checks
+        # layout handling independently of platform-specific float32 rounding.
+        reference = NullInterpolator(
+            cast(np.ascontiguousarray(x_view)),
+            cast(np.ascontiguousarray(y_view)),
+            dtype=dtype,
+        )(cast(np.ascontiguousarray(query_view)))
+        host_reference = NullInterpolator(
+            np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
+        )(np.ascontiguousarray(query_view))
+        for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
+            viewed = NullInterpolator(knots, values, dtype=dtype)
+            xp_assert_close(
+                viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            viewed.x = x_view
+            viewed.y = y_view
+            # Both sources are now host arrays, so dispatch selects NumPy.
+            assert isinstance(viewed.x, np.ndarray)
+            xp_assert_close(
+                viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+
+    # Host knots and queries must stay with accelerator-resident ordinates.
+    if name == "torch" and (device := cast(y).device).type != "cpu":
+        torch = pytest.importorskip("torch")
+        device_y = torch.as_tensor(y.astype(np.float32), device=device)
+        interpolator = NullInterpolator(x, device_y, dtype=np.float32)
+        query = torch.as_tensor(x[1:-1].astype(np.float32), device=device)
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        interpolator.x = x
+        interpolator.y = device_y.clone()
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+    with pytest.raises(ValueError):
+        NullInterpolator(cast(_X), cast(_Y[:-1]))
+
+    with pytest.raises(ValueError):
+        NullInterpolator(cast(np.stack([_X, _X])), cast(_Y))
+
+    native_module = importlib.import_module(
+        f"colour.algebra.interpolation.backends.{name}"
+    )
+    host_module = importlib.import_module("colour.algebra.interpolation.backends.numpy")
+    native_properties = {
+        member
+        for member, value in inspect.getmembers(native_module.NullInterpolator)
+        if isinstance(value, property)
+    }
+    host_properties = {
+        member
+        for member, value in inspect.getmembers(host_module.NullInterpolator)
+        if isinstance(value, property)
+    }
+    assert "dtype" in host_properties
+    assert native_properties == host_properties, native_properties ^ host_properties
 
 
 def test_sprague(backend: tuple[str, Callable[[Any], Any]]) -> None:
@@ -428,6 +1513,332 @@ def test_sprague(backend: tuple[str, Callable[[Any], Any]]) -> None:
         as_ndarray(reference),
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
     )
+
+    x, y = _X_UNIFORM, _Y_UNIFORM
+    interpolator = SpragueInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(2.5))).shape == ()
+
+    interpolator = SpragueInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(np.array([])))).shape == (0,)
+
+    for requested_dtype in (np.float32, np.float64):
+        interpolator = SpragueInterpolator(cast(x), cast(y), dtype=requested_dtype)
+
+        dtype = (
+            np.float32
+            if str(getattr(interpolator.x, "device", "")).startswith("mps")
+            else requested_dtype
+        )
+        assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
+
+        if name == "torch" and dtype == np.float64:
+            import torch  # noqa: PLC0415
+
+            original_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+            try:
+                precise_x = [1.0 + i * 1e-8 for i in range(6)]
+                precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
+                precise = SpragueInterpolator(precise_x, precise_y, dtype=np.float64)
+                assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
+                xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
+                query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
+                expected = SpragueInterpolator(np.array(precise_x), np.arange(6.0))(
+                    float(query)
+                )
+                xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                implicit = SpragueInterpolator(precise_x, precise_y)
+                xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
+                precise.x = precise_x
+                precise.y = [float(i) + 1e-8 for i in range(6)]
+                xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
+            finally:
+                torch.set_default_dtype(original_dtype)
+
+        # Host views must remain valid in mixed constructors, setters and queries.
+        x_view = np.asarray(x)[::-1].copy()[::-1]
+        y_view = np.asarray(y)[::-1]
+        query_view = np.array([2.5, 2.5])[::-1]
+        # Compare views with contiguous data on the same backend: this checks
+        # layout handling independently of platform-specific float32 rounding.
+        reference = SpragueInterpolator(
+            cast(np.ascontiguousarray(x_view)),
+            cast(np.ascontiguousarray(y_view)),
+            dtype=dtype,
+        )(cast(np.ascontiguousarray(query_view)))
+        host_reference = SpragueInterpolator(
+            np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
+        )(np.ascontiguousarray(query_view))
+        for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
+            viewed = SpragueInterpolator(knots, values, dtype=dtype)
+            xp_assert_close(
+                viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            viewed.x = x_view
+            viewed.y = y_view
+            # Both sources are now host arrays, so dispatch selects NumPy.
+            assert isinstance(viewed.x, np.ndarray)
+            xp_assert_close(
+                viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+
+        if dtype == np.float32:
+            # Reference calculations use the exact rounded float32 ordinates in
+            # float64, so the comparison does not hide input quantization.
+            knots = np.arange(6, dtype=np.float32)
+            queries = np.array([1.25, 2.5], dtype=np.float32)
+            offset_values = (2e38 + np.arange(6) * 1e36).astype(np.float32)
+            profiles = (
+                np.full(6, 2e38, dtype=np.float32),
+                offset_values,
+                np.full(6, 1e36, dtype=np.float32),
+                np.array([-2e38, -1e38, 0, 1e38, 2e38, 2.5e38], dtype=np.float32),
+            )
+            devices: list[Any] = [None]
+            if name == "torch":
+                import torch  # noqa: PLC0415
+
+                devices = [torch.device("cpu")]
+                if torch.backends.mps.is_available():
+                    devices.append(torch.device("mps"))
+
+            for device in devices:
+
+                def native(a: Any, device_: Any = device) -> Any:
+                    if name == "torch":
+                        return torch.as_tensor(a, dtype=torch.float32, device=device_)
+                    result = cast(a)
+                    return result.astype(np.float32) if name == "jax" else result
+
+                for values in profiles:
+                    expected = SpragueInterpolator(knots, values, dtype=np.float64)(
+                        queries
+                    )
+                    ordinates = native(values)
+                    large = SpragueInterpolator(native(knots), ordinates)
+                    result = large(native(queries))
+                    assert result.dtype == ordinates.dtype
+                    assert getattr(result, "device", None) == getattr(
+                        ordinates, "device", None
+                    )
+                    xp_assert_close(
+                        as_ndarray(result) / 1e38,
+                        as_ndarray(expected) / 1e38,
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+
+                if name == "numpy":
+                    continue
+
+                # A scalar objective avoids overflowing a sum of large outputs;
+                # raw ordinate derivatives remain ordinary interpolation weights.
+                query = native(np.float32(1.25))
+                ordinates = native(offset_values)
+                x_native = native(knots)
+
+                def evaluate(values: Any, point: Any, knots_: Any = x_native) -> Any:
+                    return SpragueInterpolator(knots_, values)(point)
+
+                values_64 = offset_values.astype(np.float64)
+                reference = SpragueInterpolator(knots, values_64, dtype=np.float64)
+                step = 1e31
+                weights = []
+                for index in range(len(values_64)):
+                    perturbation = np.zeros_like(values_64)
+                    perturbation[index] = step
+                    weights.append(
+                        (
+                            SpragueInterpolator(
+                                knots, values_64 + perturbation, dtype=np.float64
+                            )(1.25)
+                            - SpragueInterpolator(
+                                knots, values_64 - perturbation, dtype=np.float64
+                            )(1.25)
+                        )
+                        / (2 * step)
+                    )
+                query_derivative = (reference(1.251) - reference(1.249)) / 0.002
+                if name == "torch":
+                    ordinates = ordinates.clone().requires_grad_(True)
+                    query = query.clone().requires_grad_(True)
+                    offset_result = SpragueInterpolator(x_native, ordinates)(query)
+                    gradients = [torch.autograd.grad(offset_result, (ordinates, query))]
+                else:
+                    import jax  # noqa: PLC0415
+
+                    gradients = [
+                        jax.jacfwd(evaluate, argnums=(0, 1))(ordinates, query),
+                        jax.jacrev(evaluate, argnums=(0, 1))(ordinates, query),
+                    ]
+                for gradient_y, gradient_query in gradients:
+                    assert getattr(gradient_y, "device", None) == ordinates.device
+                    assert getattr(gradient_query, "device", None) == query.device
+                    xp_assert_close(gradient_y, weights, atol=TOLERANCE_ABSOLUTE_TESTS)
+                    xp_assert_close(
+                        as_ndarray(gradient_query) / 1e36,
+                        query_derivative / 1e36,
+                        atol=TOLERANCE_ABSOLUTE_TESTS,
+                    )
+
+                knot_profiles = []
+                for index in (0, 2, 5):
+                    values = np.full(6, 1e38, dtype=np.float32)
+                    values[index] = 1e-35
+                    knot_profiles.append(
+                        (values, (float(index), min(index + 0.75, 4.75)))
+                    )
+                knot_profiles.extend(
+                    (values, (1.25, 4.75)) for values in (offset_values, profiles[-1])
+                )
+                for values, points in knot_profiles:
+                    for rank_2 in (False, True):
+                        data = (
+                            np.stack([values, values / 2], axis=-1)
+                            if rank_2
+                            else values
+                        )
+                        ordinates = native(data)
+                        short_knots = native(knots)
+
+                        def sprague(
+                            data_: Any,
+                            point_: Any,
+                            knots_: Any = short_knots,
+                            rank_2_: bool = rank_2,
+                        ) -> Any:
+                            result_ = SpragueInterpolator(knots_, data_)(point_)
+                            return result_[0] if rank_2_ else result_
+
+                        # Unit-basis interpolation is an independent ordinate
+                        # Jacobian oracle for this linear-in-data interpolator.
+                        basis = np.eye(6)
+                        control = SpragueInterpolator(
+                            knots, data.astype(np.float64), dtype=np.float64
+                        )
+                        query_control = SpragueInterpolator(
+                            knots, values.astype(np.float64) / 1e38, dtype=np.float64
+                        )
+                        for point in points:
+                            query = native(np.float32(point))
+                            result = SpragueInterpolator(short_knots, ordinates)(query)
+                            assert getattr(result, "device", None) == ordinates.device
+                            if point in knots:
+                                xp_assert_equal(result, ordinates[int(point)])
+                            else:
+                                xp_assert_close(
+                                    as_ndarray(result).astype(np.float64) / 1e38,
+                                    control(point) / 1e38,
+                                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                                )
+                            weights = np.array(
+                                [
+                                    SpragueInterpolator(
+                                        knots, column, dtype=np.float64
+                                    )(point)
+                                    for column in basis
+                                ]
+                            )
+                            if rank_2:
+                                weights = np.stack(
+                                    [weights, np.zeros_like(weights)], axis=-1
+                                )
+                            step = 1e-5
+                            if point == 0:
+                                query_derivative = (
+                                    -3 * query_control(point)
+                                    + 4 * query_control(point + step)
+                                    - query_control(point + 2 * step)
+                                ) / (2 * step)
+                            elif point == 5:
+                                query_derivative = (
+                                    3 * query_control(point)
+                                    - 4 * query_control(point - step)
+                                    + query_control(point - 2 * step)
+                                ) / (2 * step)
+                            else:
+                                query_derivative = (
+                                    query_control(point + step)
+                                    - query_control(point - step)
+                                ) / (2 * step)
+                            if name == "torch":
+                                tracked = ordinates.clone().requires_grad_(True)
+                                tracked_query = query.clone().requires_grad_(True)
+                                gradients = [
+                                    torch.autograd.grad(
+                                        sprague(tracked, tracked_query),
+                                        (tracked, tracked_query),
+                                    )
+                                ]
+                            else:
+                                gradients = [
+                                    jax.jacfwd(sprague, argnums=(0, 1))(
+                                        ordinates, query
+                                    ),
+                                    jax.jacrev(sprague, argnums=(0, 1))(
+                                        ordinates, query
+                                    ),
+                                ]
+                            for gradient_y, gradient_query in gradients:
+                                assert (
+                                    getattr(gradient_y, "device", None)
+                                    == ordinates.device
+                                )
+                                assert (
+                                    getattr(gradient_query, "device", None)
+                                    == query.device
+                                )
+                                xp_assert_close(
+                                    gradient_y, weights, atol=TOLERANCE_ABSOLUTE_TESTS
+                                )
+                                xp_assert_close(
+                                    as_ndarray(gradient_query).astype(np.float64)
+                                    / 1e38,
+                                    query_derivative,
+                                    atol=TOLERANCE_ABSOLUTE_TESTS,
+                                )
+
+    # Host knots and queries must stay with accelerator-resident ordinates.
+    if name == "torch" and (device := cast(y).device).type != "cpu":
+        torch = pytest.importorskip("torch")
+        device_y = torch.as_tensor(y.astype(np.float32), device=device)
+        interpolator = SpragueInterpolator(x, device_y, dtype=np.float32)
+        query = torch.as_tensor(x[1:-1].astype(np.float32), device=device)
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        interpolator.x = x
+        interpolator.y = device_y.clone()
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+    with pytest.raises(ValueError):
+        SpragueInterpolator(cast(_X), cast(_Y[:-1]))
+
+    with pytest.raises(ValueError):
+        SpragueInterpolator(cast(np.stack([_X, _X])), cast(_Y))
+
+    native_module = importlib.import_module(
+        f"colour.algebra.interpolation.backends.{name}"
+    )
+    host_module = importlib.import_module("colour.algebra.interpolation.backends.numpy")
+    native_properties = {
+        member
+        for member, value in inspect.getmembers(native_module.SpragueInterpolator)
+        if isinstance(value, property)
+    }
+    host_properties = {
+        member
+        for member, value in inspect.getmembers(host_module.SpragueInterpolator)
+        if isinstance(value, property)
+    }
+    assert "dtype" in host_properties
+    assert native_properties == host_properties, native_properties ^ host_properties
 
 
 def test_null_rank_2(backend: tuple[str, Callable[[Any], Any]]) -> None:
@@ -458,48 +1869,21 @@ def test_null_attributes(
     assert interpolator.default == 0.0
 
 
-@pytest.mark.parametrize(
-    "interpolator",
-    [
-        LinearInterpolator,
-        NearestNeighbourInterpolator,
-        NullInterpolator,
-        SpragueInterpolator,
-        KernelInterpolator,
-    ],
-)
-def test_dimension_validation(
-    backend: tuple[str, Callable[[Any], Any]], interpolator: type
-) -> None:
-    """
-    Test that mismatched lengths and a non-1-D ``x`` raise at construction.
+def test_cubic_spline_gradients(xp: ModuleType) -> None:
+    """Test gradients through the cubic spline interpolator."""
 
-    Regression: the nearest-neighbour interpolator accepted invalid inputs and
-    failed later with backend-dependent indexing errors.
-    """
+    if xp.__name__ == "numpy":
+        pytest.skip("Requires automatic differentiation.")
 
-    _name, cast = backend
-    with pytest.raises(ValueError):
-        interpolator(cast(_X), cast(_Y[:-1]))
+    if xp.__name__ == "torch":
+        torch = pytest.importorskip("torch")
+        dtype = torch.get_default_dtype()
 
-    with pytest.raises(ValueError):
-        interpolator(cast(np.stack([_X, _X])), cast(_Y))
+        x = torch.as_tensor(_X, dtype=dtype)
+        y = torch.as_tensor(_Y, dtype=dtype).clone().requires_grad_(True)
+        x_e = torch.as_tensor(_X_E[1:-1], dtype=dtype).clone().requires_grad_(True)
 
-
-@array_api_enable(True)
-def test_torch_autodiff() -> None:
-    """Test that *PyTorch* autograd propagates through the interpolators."""
-
-    torch = pytest.importorskip("torch")
-
-    x = torch.as_tensor(_X)
-    y = torch.as_tensor(_Y).clone().requires_grad_(True)
-    x_e = torch.as_tensor(_X_E[1:-1]).clone().requires_grad_(True)
-
-    for interpolator in (
-        CubicSplineInterpolator(x, y),
-        PchipInterpolator(x, y),
-    ):
+        interpolator = CubicSplineInterpolator(x, y)
         assert interpolator.backend == "torch"
         gradient_y, gradient_x = torch.autograd.grad(
             interpolator(x_e).sum(), (y, x_e), retain_graph=True
@@ -507,40 +1891,150 @@ def test_torch_autodiff() -> None:
         assert torch.isfinite(gradient_y).all() and bool((gradient_y != 0).any())
         assert torch.isfinite(gradient_x).all() and bool((gradient_x != 0).any())
 
+    else:
+        jax = pytest.importorskip("jax")
+        import jax.numpy as jnp  # noqa: PLC0415
 
-@array_api_enable(True)
-def test_jax_autodiff() -> None:
-    """Test that *JAX* autodiff propagates through the interpolators."""
+        jax.config.update("jax_enable_x64", True)
+        x = jnp.asarray(_X)
+        y = jnp.asarray(_Y)
+        x_e = jnp.asarray(_X_E[1:-1])
 
-    jax = pytest.importorskip("jax")
-    import jax.numpy as jnp  # noqa: PLC0415
+        def of_y(values: Any) -> Any:
+            return CubicSplineInterpolator(x, values, fill_value="extrapolate")(
+                x_e
+            ).sum()
 
-    jax.config.update("jax_enable_x64", True)
-    x = jnp.asarray(_X)
-    y = jnp.asarray(_Y)
-    x_e = jnp.asarray(_X_E[1:-1])
+        def of_x(query: Any) -> Any:
+            return CubicSplineInterpolator(x, y, fill_value="extrapolate")(query).sum()
 
-    # ``fill_value="extrapolate"`` avoids the ``bounds_error`` branch, which is
-    # a data-dependent raise incompatible with ``jax`` tracing.
-    def cubic_of_y(values: Any) -> Any:
-        return CubicSplineInterpolator(x, values, fill_value="extrapolate")(x_e).sum()
-
-    def cubic_of_x(query: Any) -> Any:
-        return CubicSplineInterpolator(x, y, fill_value="extrapolate")(query).sum()
-
-    def pchip_of_y(values: Any) -> Any:
-        return PchipInterpolator(x, values)(x_e).sum()
-
-    def pchip_of_x(query: Any) -> Any:
-        return PchipInterpolator(x, y)(query).sum()
-
-    assert CubicSplineInterpolator(x, y).backend == "jax"
-
-    for of_y, of_x in ((cubic_of_y, cubic_of_x), (pchip_of_y, pchip_of_x)):
+        assert CubicSplineInterpolator(x, y).backend == "jax"
         gradient_y = jax.grad(of_y)(y)
         gradient_x = jax.grad(of_x)(x_e)
         assert bool(jnp.isfinite(gradient_y).all()) and bool((gradient_y != 0).any())
         assert bool(jnp.isfinite(gradient_x).all()) and bool((gradient_x != 0).any())
+
+
+def test_pchip_gradients(xp: ModuleType) -> None:
+    """Test gradients through the PCHIP interpolator."""
+
+    if xp.__name__ == "numpy":
+        pytest.skip("Requires automatic differentiation.")
+
+    if xp.__name__ == "torch":
+        torch = pytest.importorskip("torch")
+        dtype = torch.get_default_dtype()
+
+        x = torch.as_tensor(_X, dtype=dtype)
+        y = torch.as_tensor(_Y, dtype=dtype).clone().requires_grad_(True)
+        x_e = torch.as_tensor(_X_E[1:-1], dtype=dtype).clone().requires_grad_(True)
+
+        interpolator = PchipInterpolator(x, y)
+        assert interpolator.backend == "torch"
+        gradient_y, gradient_x = torch.autograd.grad(
+            interpolator(x_e).sum(), (y, x_e), retain_graph=True
+        )
+        assert torch.isfinite(gradient_y).all() and bool((gradient_y != 0).any())
+        assert torch.isfinite(gradient_x).all() and bool((gradient_x != 0).any())
+
+    else:
+        jax = pytest.importorskip("jax")
+        import jax.numpy as jnp  # noqa: PLC0415
+
+        jax.config.update("jax_enable_x64", True)
+        x = jnp.asarray(_X)
+        y = jnp.asarray(_Y)
+        x_e = jnp.asarray(_X_E[1:-1])
+
+        def of_y(values: Any) -> Any:
+            return PchipInterpolator(x, values)(x_e).sum()
+
+        def of_x(query: Any) -> Any:
+            return PchipInterpolator(x, y)(query).sum()
+
+        assert PchipInterpolator(x, y).backend == "jax"
+        gradient_y = jax.grad(of_y)(y)
+        gradient_x = jax.grad(of_x)(x_e)
+        assert bool(jnp.isfinite(gradient_y).all()) and bool((gradient_y != 0).any())
+        assert bool(jnp.isfinite(gradient_x).all()) and bool((gradient_x != 0).any())
+
+
+def test_kernel_gradients(xp: ModuleType) -> None:
+    """Test gradients through the kernel interpolator."""
+
+    if xp.__name__ == "numpy":
+        pytest.skip("Requires automatic differentiation.")
+
+    if xp.__name__ == "torch":
+        torch = pytest.importorskip("torch")
+        dtype = torch.get_default_dtype()
+
+        x = torch.as_tensor(_X_UNIFORM, dtype=dtype)
+        y = torch.as_tensor(_Y_UNIFORM, dtype=dtype).clone().requires_grad_(True)
+        x_e = (
+            torch.as_tensor(_X_E_UNIFORM[1:-1], dtype=dtype)
+            .clone()
+            .requires_grad_(True)
+        )
+
+        interpolator = KernelInterpolator(x, y)
+        assert interpolator.backend == "torch"
+        gradient_y, gradient_x = torch.autograd.grad(
+            interpolator(x_e).sum(), (y, x_e), retain_graph=True
+        )
+        assert torch.isfinite(gradient_y).all() and bool((gradient_y != 0).any())
+        assert torch.isfinite(gradient_x).all() and bool((gradient_x != 0).any())
+
+    else:
+        jax = pytest.importorskip("jax")
+        import jax.numpy as jnp  # noqa: PLC0415
+
+        jax.config.update("jax_enable_x64", True)
+        x = jnp.asarray(_X_UNIFORM)
+        x_e = jnp.asarray(_X_E_UNIFORM[1:-1])
+
+        def kernel_of_y(values: Any) -> Any:
+            return KernelInterpolator(x, values)(x_e).sum()
+
+        gradient_y = jax.grad(kernel_of_y)(jnp.asarray(_Y_UNIFORM))
+        assert bool(jnp.isfinite(gradient_y).all()) and bool((gradient_y != 0).any())
+
+
+def test_extrapolator_gradients(xp: ModuleType) -> None:
+    """Test gradients through the extrapolator."""
+
+    if xp.__name__ == "numpy":
+        pytest.skip("Requires automatic differentiation.")
+
+    if xp.__name__ == "torch":
+        torch = pytest.importorskip("torch")
+        dtype = torch.get_default_dtype()
+
+        x = torch.as_tensor(_X, dtype=dtype)
+        y = torch.as_tensor(_Y, dtype=dtype).clone().requires_grad_(True)
+        query = torch.as_tensor(np.array([-1.0, 2.0, 6.0]), dtype=dtype)
+
+        extrapolator = Extrapolator(
+            CubicSplineInterpolator(x, y, fill_value="extrapolate")
+        )
+        assert extrapolator.backend == "torch"
+        (gradient_y,) = torch.autograd.grad(extrapolator(query).sum(), (y,))
+        assert torch.isfinite(gradient_y).all() and bool((gradient_y != 0).any())
+
+    else:
+        jax = pytest.importorskip("jax")
+        import jax.numpy as jnp  # noqa: PLC0415
+
+        jax.config.update("jax_enable_x64", True)
+        x = jnp.asarray(_X)
+        query = jnp.asarray(np.array([-1.0, 2.0, 6.0]))
+
+        def extrapolate_of_y(values: Any) -> Any:
+            interpolator = CubicSplineInterpolator(x, values, fill_value="extrapolate")
+            return Extrapolator(interpolator)(query).sum()
+
+        gradient_y = jax.grad(extrapolate_of_y)(jnp.asarray(_Y))
+        assert bool(jnp.isfinite(gradient_y).all()) and bool((gradient_y != 0).any())
 
 
 def test_detect_backend_frameworks(
@@ -577,6 +2071,130 @@ def test_kernel(backend: tuple[str, Callable[[Any], Any]]) -> None:
         KernelInterpolator(_X_UNIFORM, _Y_UNIFORM)(query.ravel()).reshape(query.shape),
         atol=TOLERANCE_ABSOLUTE_TESTS,
     )
+
+    x, y = _X_UNIFORM, _Y_UNIFORM
+    interpolator = KernelInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(2.5))).shape == ()
+
+    interpolator = KernelInterpolator(cast(x), cast(y))
+    assert as_ndarray(interpolator(cast(np.array([])))).shape == (0,)
+
+    for requested_dtype in (np.float32, np.float64):
+        interpolator = KernelInterpolator(cast(x), cast(y), dtype=requested_dtype)
+
+        dtype = (
+            np.float32
+            if str(getattr(interpolator.x, "device", "")).startswith("mps")
+            else requested_dtype
+        )
+        assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
+        assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
+
+        if name == "torch" and dtype == np.float64:
+            import torch  # noqa: PLC0415
+
+            original_dtype = torch.get_default_dtype()
+            torch.set_default_dtype(torch.float32)
+            try:
+                precise_x = [1.0 + i * 1e-8 for i in range(6)]
+                precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
+                precise = KernelInterpolator(precise_x, precise_y, dtype=np.float64)
+                assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
+                xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
+                query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
+                expected = KernelInterpolator(np.array(precise_x), np.arange(6.0))(
+                    float(query)
+                )
+                xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
+                implicit = KernelInterpolator(precise_x, precise_y)
+                xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
+                precise.x = precise_x
+                precise.y = [float(i) + 1e-8 for i in range(6)]
+                xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
+            finally:
+                torch.set_default_dtype(original_dtype)
+
+        # Host views must remain valid in mixed constructors, setters and queries.
+        x_view = np.asarray(x)[::-1].copy()[::-1]
+        y_view = np.asarray(y)[::-1]
+        query_view = np.array([2.5, 2.5])[::-1]
+        # Compare views with contiguous data on the same backend: this checks
+        # layout handling independently of platform-specific float32 rounding.
+        reference = KernelInterpolator(
+            cast(np.ascontiguousarray(x_view)),
+            cast(np.ascontiguousarray(y_view)),
+            dtype=dtype,
+        )(cast(np.ascontiguousarray(query_view)))
+        host_reference = KernelInterpolator(
+            np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
+        )(np.ascontiguousarray(query_view))
+        for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
+            viewed = KernelInterpolator(knots, values, dtype=dtype)
+            xp_assert_close(
+                viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            viewed.x = x_view
+            viewed.y = y_view
+            # Both sources are now host arrays, so dispatch selects NumPy.
+            assert isinstance(viewed.x, np.ndarray)
+            xp_assert_close(
+                viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+
+    # Host knots and queries must stay with accelerator-resident ordinates.
+    if name == "torch" and (device := cast(y).device).type != "cpu":
+        torch = pytest.importorskip("torch")
+        device_y = torch.as_tensor(y.astype(np.float32), device=device)
+        interpolator = KernelInterpolator(x, device_y, dtype=np.float32)
+        query = torch.as_tensor(x[1:-1].astype(np.float32), device=device)
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        interpolator.x = x
+        interpolator.y = device_y.clone()
+        assert interpolator.x.device == interpolator.y.device
+        result = interpolator(query)
+        assert result.device == device
+        assert bool(torch.isfinite(result).all())
+
+        # Explicit device arrays must also work with a CPU default device.
+        with torch.device("cpu"):
+            for trailing_shape in ((2, 3), (2, 1, 3)):
+                values = np.linspace(0.2, 1.4, len(x) * 6).reshape(
+                    (len(x), *trailing_shape)
+                )
+                native_values = torch.as_tensor(
+                    values, dtype=torch.float32, device=device
+                )
+                interpolator = KernelInterpolator(x, native_values, dtype=np.float32)
+                assert interpolator.x.device == interpolator.y.device
+                result = interpolator(query)
+                assert result.device == device
+                assert bool(torch.isfinite(result).all())
+                result = interpolator(x[1:-1])
+                assert result.shape == (len(x) - 2, *trailing_shape)
+                assert result.device == native_values.device
+                xp_assert_close(result, values[1:-1], atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    native_module = importlib.import_module(
+        f"colour.algebra.interpolation.backends.{name}"
+    )
+    host_module = importlib.import_module("colour.algebra.interpolation.backends.numpy")
+    native_properties = {
+        member
+        for member, value in inspect.getmembers(native_module.KernelInterpolator)
+        if isinstance(value, property)
+    }
+    host_properties = {
+        member
+        for member, value in inspect.getmembers(host_module.KernelInterpolator)
+        if isinstance(value, property)
+    }
+    assert "dtype" in host_properties
+    assert native_properties == host_properties, native_properties ^ host_properties
 
 
 def test_kernel_rank_2(
@@ -656,19 +2274,31 @@ def test_kernel_properties() -> None:
     assert interpolator.padding_kwargs["mode"] == "reflect"
 
 
-def test_kernel_raises() -> None:
-    """Test the kernel interpolator raises on mismatched dimensions."""
+def test_kernel_raises(backend: tuple[str, Callable[[Any], Any]]) -> None:
+    """Test that the kernel rejects mismatched dimensions and invalid padding."""
 
     with pytest.raises(ValueError):
         KernelInterpolator(np.linspace(0, 1, 10), np.linspace(0, 1, 15))
 
+    _name, cast = backend
+    for padding_kwargs in ({"mode": "mean"}, {"pad_width": (5, 5), "mode": "reflect"}):
+        with pytest.raises(ValueError):
+            KernelInterpolator(
+                cast(_X_UNIFORM), cast(_Y_UNIFORM), padding_kwargs=padding_kwargs
+            )
 
-def test_kernel_reflect_padding_wider_than_data(
+    with pytest.raises(ValueError):
+        KernelInterpolator(cast(_X), cast(_Y[:-1]))
+
+    with pytest.raises(ValueError):
+        KernelInterpolator(cast(np.stack([_X, _X])), cast(_Y))
+
+
+def test_kernel_reflect_padding(
     backend: tuple[str, Callable[[Any], Any]],
 ) -> None:
     """
-    Test that a window wider than the data reflects correctly and agrees across
-    backends.
+    Test that reflect padding agrees across backends, including oversized windows.
 
     Regression: the default ``window`` is wider than a two-sample input, which
     used to raise on *PyTorch* and silently clamp (diverging numerically) on
@@ -686,48 +2316,22 @@ def test_kernel_reflect_padding_wider_than_data(
         as_ndarray(got), as_ndarray(reference), atol=TOLERANCE_ABSOLUTE_TESTS * 0.001
     )
 
-
-@pytest.mark.parametrize("window", [1, 2, 3, 5, 9])
-def test_kernel_reflect_padding_matches_numpy(
-    backend: tuple[str, Callable[[Any], Any]], window: int
-) -> None:
-    """Test that reflect padding matches ``np.pad`` for arbitrary window widths."""
-
-    _name, cast = backend
     x = np.arange(4.0)
     y = np.array([2.0, 4.0, 8.0, 16.0])
     query = np.linspace(0.0, 3.0, 13)
 
-    reference = KernelInterpolator(x, y, window=window)(query)
-    got = KernelInterpolator(cast(x), cast(y), window=window)(cast(query))
-    xp_assert_close(
-        as_ndarray(got), as_ndarray(reference), atol=TOLERANCE_ABSOLUTE_TESTS * 0.1
-    )
-
-
-@pytest.mark.parametrize(("n", "window"), [(1, 2), (2, 3), (4, 1), (4, 7), (5, 2)])
-def test_reflect_indices_match_numpy_pad(n: int, window: int) -> None:
-    """Test that ``reflect_indices`` reproduces ``np.pad`` reflect, incl. ``n == 1``."""
-
-    y = np.arange(float(n)) + 1.0
-    reference = np.pad(y, (window, window), mode="reflect" if n > 1 else "edge")
-    np.testing.assert_array_equal(y[reflect_indices(n, window)], reference)
-
-
-@pytest.mark.parametrize(
-    "padding_kwargs",
-    [{"mode": "mean"}, {"pad_width": (5, 5), "mode": "reflect"}],
-)
-def test_kernel_padding_kwargs_rejected(
-    backend: tuple[str, Callable[[Any], Any]], padding_kwargs: dict
-) -> None:
-    """Test that unsupported padding is rejected the same way on every backend."""
-
-    _name, cast = backend
-    with pytest.raises(ValueError):
-        KernelInterpolator(
-            cast(_X_UNIFORM), cast(_Y_UNIFORM), padding_kwargs=padding_kwargs
+    for window in (1, 2, 3, 5, 9):
+        reference = KernelInterpolator(x, y, window=window)(query)
+        got = KernelInterpolator(cast(x), cast(y), window=window)(cast(query))
+        xp_assert_close(
+            as_ndarray(got), as_ndarray(reference), atol=TOLERANCE_ABSOLUTE_TESTS * 0.1
         )
+
+    # Exercise the reflected indices directly, including singleton input.
+    for n, window in ((1, 2), (2, 3), (4, 1), (4, 7), (5, 2)):
+        y = np.arange(float(n)) + 1.0
+        reference = np.pad(y, (window, window), mode="reflect" if n > 1 else "edge")
+        np.testing.assert_array_equal(y[reflect_indices(n, window)], reference)
 
 
 def test_extrapolator_rank_2(
@@ -827,173 +2431,6 @@ def test_extrapolator_properties() -> None:
     assert extrapolator.method == "constant"
     assert extrapolator.left == 0.0
     assert extrapolator.right == 9.0
-
-
-@array_api_enable(True)
-def test_kernel_torch_autodiff() -> None:
-    """Test *PyTorch* autograd propagates through the kernel interpolator."""
-
-    torch = pytest.importorskip("torch")
-
-    x = torch.as_tensor(_X_UNIFORM)
-    y = torch.as_tensor(_Y_UNIFORM).clone().requires_grad_(True)
-    x_e = torch.as_tensor(_X_E_UNIFORM[1:-1]).clone().requires_grad_(True)
-
-    interpolator = KernelInterpolator(x, y)
-    assert interpolator.backend == "torch"
-    gradient_y, gradient_x = torch.autograd.grad(
-        interpolator(x_e).sum(), (y, x_e), retain_graph=True
-    )
-    assert torch.isfinite(gradient_y).all() and bool((gradient_y != 0).any())
-    assert torch.isfinite(gradient_x).all() and bool((gradient_x != 0).any())
-
-
-@array_api_enable(True)
-def test_extrapolator_torch_autodiff() -> None:
-    """Test *PyTorch* autograd propagates through the extrapolator."""
-
-    torch = pytest.importorskip("torch")
-
-    x = torch.as_tensor(_X)
-    y = torch.as_tensor(_Y).clone().requires_grad_(True)
-    query = torch.as_tensor(np.array([-1.0, 2.0, 6.0]))
-
-    extrapolator = Extrapolator(CubicSplineInterpolator(x, y, fill_value="extrapolate"))
-    assert extrapolator.backend == "torch"
-    (gradient_y,) = torch.autograd.grad(extrapolator(query).sum(), (y,))
-    assert torch.isfinite(gradient_y).all() and bool((gradient_y != 0).any())
-
-
-def _torch_accelerator() -> str | None:
-    """Return an available non-*CPU* *PyTorch* device, or *None*."""
-
-    try:
-        import torch  # noqa: PLC0415
-    except ImportError:
-        return None
-
-    if torch.cuda.is_available():
-        return "cuda"
-
-    mps = getattr(torch.backends, "mps", None)
-    if mps is not None and mps.is_available():
-        return "mps"
-
-    return None
-
-
-_TORCH_ACCELERATOR = _torch_accelerator()
-
-# ``(interpolator, x, y)`` triples; *Sprague* and the kernel require uniform
-# spacing, so they use the uniform sample.
-_TORCH_DEVICE_INTERPOLATORS = [
-    (CubicSplineInterpolator, _X, _Y),
-    (PchipInterpolator, _X, _Y),
-    (LinearInterpolator, _X, _Y),
-    (NearestNeighbourInterpolator, _X, _Y),
-    (NullInterpolator, _X, _Y),
-    (SpragueInterpolator, _X_UNIFORM, _Y_UNIFORM),
-    (KernelInterpolator, _X_UNIFORM, _Y_UNIFORM),
-]
-
-
-@pytest.mark.skipif(
-    _TORCH_ACCELERATOR is None,
-    reason="Requires a non-CPU PyTorch device (CUDA or MPS).",
-)
-@pytest.mark.parametrize(
-    ("cls", "x", "y"),
-    _TORCH_DEVICE_INTERPOLATORS,
-    ids=[cls.__name__ for cls, _, _ in _TORCH_DEVICE_INTERPOLATORS],
-)
-def test_torch_colocates_host_knots_with_device_values(
-    cls: Any, x: np.ndarray, y: np.ndarray
-) -> None:
-    """
-    Test host knot coordinates co-locate with device-resident values.
-
-    Host ``x`` paired with device ``y`` must not raise a device mismatch; both
-    construction and data reassignment move ``x`` onto the values' device. The
-    query is evaluated at interior knots, which every interpolator (including
-    the exact-match :class:`NullInterpolator`) resolves to a finite value.
-    """
-
-    torch = pytest.importorskip("torch")
-    device = _TORCH_ACCELERATOR
-
-    def _device_values() -> torch.Tensor:
-        return torch.as_tensor(y.astype(np.float32), device=device)
-
-    def _assert_colocated(interpolator: Any) -> None:
-        assert interpolator.x.device == interpolator.y.device
-        result = interpolator(
-            torch.as_tensor(x[1:-1].astype(np.float32), device=device)
-        )
-        assert result.device.type == torch.device(device).type
-        assert bool(torch.isfinite(result).all())
-
-    with array_api_enable(True):
-        interpolator = cls(x, _device_values(), dtype=np.float32)
-        _assert_colocated(interpolator)
-
-        # Reassigning host ``x`` and device ``y`` keeps both on one device.
-        interpolator.x = x
-        interpolator.y = _device_values()
-        _assert_colocated(interpolator)
-
-        if cls is KernelInterpolator:
-            # Explicit device arrays must also work with a CPU default device.
-            with torch.device("cpu"):
-                for trailing_shape in ((2, 3), (2, 1, 3)):
-                    values = np.linspace(0.2, 1.4, len(x) * 6).reshape(
-                        (len(x), *trailing_shape)
-                    )
-                    native_values = torch.as_tensor(
-                        values, dtype=torch.float32, device=device
-                    )
-                    interpolator = cls(x, native_values, dtype=np.float32)
-                    _assert_colocated(interpolator)
-                    result = interpolator(x[1:-1])
-                    assert result.shape == (len(x) - 2, *trailing_shape)
-                    assert result.device == native_values.device
-                    xp_assert_close(result, values[1:-1], atol=TOLERANCE_ABSOLUTE_TESTS)
-
-
-@array_api_enable(True)
-def test_kernel_jax_autodiff() -> None:
-    """Test *JAX* autodiff propagates through the kernel interpolator."""
-
-    jax = pytest.importorskip("jax")
-    import jax.numpy as jnp  # noqa: PLC0415
-
-    jax.config.update("jax_enable_x64", True)
-    x = jnp.asarray(_X_UNIFORM)
-    x_e = jnp.asarray(_X_E_UNIFORM[1:-1])
-
-    def kernel_of_y(values: Any) -> Any:
-        return KernelInterpolator(x, values)(x_e).sum()
-
-    gradient_y = jax.grad(kernel_of_y)(jnp.asarray(_Y_UNIFORM))
-    assert bool(jnp.isfinite(gradient_y).all()) and bool((gradient_y != 0).any())
-
-
-@array_api_enable(True)
-def test_extrapolator_jax_autodiff() -> None:
-    """Test *JAX* autodiff propagates through the extrapolator."""
-
-    jax = pytest.importorskip("jax")
-    import jax.numpy as jnp  # noqa: PLC0415
-
-    jax.config.update("jax_enable_x64", True)
-    x = jnp.asarray(_X)
-    query = jnp.asarray(np.array([-1.0, 2.0, 6.0]))
-
-    def extrapolate_of_y(values: Any) -> Any:
-        interpolator = CubicSplineInterpolator(x, values, fill_value="extrapolate")
-        return Extrapolator(interpolator)(query).sum()
-
-    gradient_y = jax.grad(extrapolate_of_y)(jnp.asarray(_Y))
-    assert bool(jnp.isfinite(gradient_y).all()) and bool((gradient_y != 0).any())
 
 
 def test_cubic_spline_fill_value(
@@ -1424,7 +2861,7 @@ def test_set_raises_and_preserves_on_rejected_value(
     still evaluates (the rejected write leaves no half-applied state).
     """
 
-    _name, cast = backend
+    name, cast = backend
     interpolator = KernelInterpolator(cast(_X_UNIFORM), cast(_Y_UNIFORM))
     reference = as_ndarray(interpolator(cast(_X_E_UNIFORM)))
     cached = interpolator._impl  # noqa: SLF001
@@ -1441,6 +2878,22 @@ def test_set_raises_and_preserves_on_rejected_value(
         reference,
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
     )
+
+    if name != "numpy":
+        with array_api_enable(True):
+            interpolator = LinearInterpolator(_X, _Y)  # *NumPy* data.
+            query = np.array([2.5])
+            reference = as_ndarray(interpolator(query))
+
+            with pytest.raises(ValueError):
+                interpolator.x = cast(_X[:-1])  # Framework array, mismatched length.
+
+            assert interpolator.backend == "numpy"
+            xp_assert_close(
+                as_ndarray(interpolator(query)),
+                reference,
+                atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
+            )
 
 
 def test_rejected_write_is_not_recorded(
@@ -1466,92 +2919,6 @@ def test_rejected_write_is_not_recorded(
     )
 
 
-@pytest.mark.parametrize("interpolator", [CubicSplineInterpolator, PchipInterpolator])
-def test_x_setter_cubic_pchip(
-    backend: tuple[str, Callable[[Any], Any]], interpolator: type
-) -> None:
-    """
-    Test that the ``x`` setter rebuilds the Cubic/Pchip interpolant, both
-    standalone and through the dispatcher.
-
-    Regression: forwarding only the *NumPy* backend's setters dropped the
-    writable ``x`` these interpolators previously exposed.
-    """
-
-    name, cast = backend
-    module = importlib.import_module(f"colour.algebra.interpolation.backends.{name}")
-
-    new_x = _X_UNIFORM * 2.0
-    query = cast(np.array([5.0]))
-    reference = interpolator(cast(new_x), cast(_Y_UNIFORM))
-
-    dispatching = interpolator(cast(_X_UNIFORM), cast(_Y_UNIFORM))
-    standalone = getattr(module, interpolator.__name__)(
-        cast(_X_UNIFORM), cast(_Y_UNIFORM)
-    )
-    for interp in (dispatching, standalone):
-        interp.x = cast(new_x)
-        xp_assert_close(
-            as_ndarray(interp(query)),
-            as_ndarray(reference(query)),
-            atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
-        )
-
-        invalid_x = [new_x[:-1], np.array(1.0), new_x[None, :]]
-        duplicates = new_x.copy()
-        duplicates[2] = duplicates[1]
-        invalid_x.append(duplicates)
-        invalid_y = [_Y_UNIFORM[:-1], np.append(_Y_UNIFORM, 1.0), np.array(1.0)]
-        if interpolator is PchipInterpolator:
-            invalid_x.append(new_x[::-1].copy())
-            for nonfinite in (float("nan"), float("inf"), -float("inf")):
-                knots = new_x.copy()
-                knots[-1] = nonfinite
-                values = _Y_UNIFORM.copy()
-                values[2] = nonfinite
-                invalid_x.append(knots)
-                invalid_y.append(values)
-
-        # The dispatcher and standalone native classes both retain their last
-        # valid data and evaluation after a rejected replacement.
-        if interp is dispatching or name != "numpy":
-            expected_x = as_ndarray(interp.x).copy()
-            expected_y = as_ndarray(interp.y).copy()
-            expected = as_ndarray(interp(query)).copy()
-            for attribute, replacements in (("x", invalid_x), ("y", invalid_y)):
-                for values in replacements:
-                    with pytest.raises(
-                        (ValueError, TypeError, IndexError, ZeroDivisionError)
-                    ):
-                        setattr(interp, attribute, cast(values))
-                    xp_assert_equal(interp.x, expected_x)
-                    xp_assert_equal(interp.y, expected_y)
-                    xp_assert_close(interp(query), expected)
-
-        if interpolator is CubicSplineInterpolator:
-            if interp is dispatching or name != "numpy":
-                strict = type(interp)(cast(new_x), cast(_Y_UNIFORM), assume_sorted=True)
-                expected = as_ndarray(strict(query)).copy()
-                with pytest.raises(ValueError):
-                    strict.x = cast(new_x[::-1].copy())
-                xp_assert_equal(strict.x, new_x)
-                xp_assert_close(strict(query), expected)
-            # Default cubic sorting remains supported by data setters.
-            interp.x = cast(new_x[::-1].copy())
-            sorted_reference = interpolator(cast(new_x[::-1].copy()), cast(_Y_UNIFORM))
-            xp_assert_close(interp(query), sorted_reference(query))
-            values = _Y_UNIFORM.copy()
-            values[2] = np.nan
-            interp.y = cast(values)
-            assert np.all(np.isnan(as_ndarray(interp(query))))
-        elif name != "numpy":
-            for extrapolate in (False, None):
-                interp.extrapolate = extrapolate
-                interp.y = cast(_Y_UNIFORM)
-                assert interp.extrapolate is extrapolate
-                assert np.all(np.isnan(as_ndarray(interp(cast(new_x[-1] + 1)))))
-
-
 def test_extrapolator_sees_interpolator_mutation(
     backend: tuple[str, Callable[[Any], Any]],
 ) -> None:
@@ -1560,7 +2927,7 @@ def test_extrapolator_sees_interpolator_mutation(
     extrapolator, which holds the interpolator's implementation object.
     """
 
-    _name, cast = backend
+    name, cast = backend
     x = cast(np.array([3.0, 4.0, 5.0]))
     interpolator = LinearInterpolator(x, cast(np.array([1.0, 2.0, 3.0])))
     extrapolator = Extrapolator(interpolator)
@@ -1575,76 +2942,26 @@ def test_extrapolator_sees_interpolator_mutation(
         atol=TOLERANCE_ABSOLUTE_TESTS * 0.001,
     )
 
+    if name != "numpy":
+        with array_api_enable(True):
+            interpolator = LinearInterpolator(_X, _Y)  # *NumPy* data.
+            extrapolator = Extrapolator(interpolator)
+            assert extrapolator.backend == "numpy"
 
-@pytest.mark.parametrize(("name", "cast"), _FRAMEWORK_BACKENDS)
-@pytest.mark.parametrize("axis", ["x", "y"])
-def test_set_data_switches_backend(
-    name: str, cast: Callable[[Any], Any], axis: str
-) -> None:
-    """
-    Test that assigning a framework array to ``x`` or ``y`` of a *NumPy*-built
-    interpolator switches the backend, resolving it from the incoming value
-    combined with the retained other axis.
-    """
+            interpolator.x = cast(_X)  # Switch the wrapped interpolator's backend.
+            assert interpolator.backend == name
 
-    with array_api_enable(True):
-        interpolator = LinearInterpolator(_X, _Y)  # *NumPy* data.
-        assert interpolator.backend == "numpy"
+            query = cast(np.array([-1.0, 6.0]))  # Outside the domain: extrapolated.
+            result = extrapolator(query)
+            assert extrapolator.backend == name
+            assert detect_backend(result) == name
 
-        setattr(interpolator, axis, cast(_X if axis == "x" else _Y))
-        assert interpolator.backend == name
-
-        reference = LinearInterpolator(cast(_X), cast(_Y))
-        query = cast(np.array([2.5]))
-        xp_assert_close(
-            as_ndarray(interpolator(query)),
-            as_ndarray(reference(query)),
-            atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
-        )
-
-
-@pytest.mark.parametrize(("name", "cast"), _FRAMEWORK_BACKENDS)
-def test_switch_replays_recorded_overrides(
-    name: str, cast: Callable[[Any], Any]
-) -> None:
-    """
-    Test that an option written before a backend switch is replayed onto the
-    implementation rebuilt on the new backend.
-    """
-
-    with array_api_enable(True):
-        interpolator = NullInterpolator(_X, _Y)  # *NumPy* data.
-        interpolator.default = 7.0
-        assert interpolator.backend == "numpy"
-
-        interpolator.x = cast(_X)  # Switch to the framework backend.
-        assert interpolator.backend == name
-        assert float(interpolator.default) == 7.0
-
-
-@pytest.mark.parametrize("cast", [cast for _, cast in _FRAMEWORK_BACKENDS])
-def test_switch_rollback_on_failed_rebuild(
-    cast: Callable[[Any], Any],
-) -> None:
-    """
-    Test that a backend switch whose rebuild fails leaves the interpolator
-    unchanged and still evaluable (no half-applied state).
-    """
-
-    with array_api_enable(True):
-        interpolator = LinearInterpolator(_X, _Y)  # *NumPy* data.
-        query = np.array([2.5])
-        reference = as_ndarray(interpolator(query))
-
-        with pytest.raises(ValueError):
-            interpolator.x = cast(_X[:-1])  # Framework array, mismatched length.
-
-        assert interpolator.backend == "numpy"
-        xp_assert_close(
-            as_ndarray(interpolator(query)),
-            reference,
-            atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
-        )
+            reference = Extrapolator(LinearInterpolator(cast(_X), cast(_Y)))
+            xp_assert_close(
+                as_ndarray(result),
+                as_ndarray(reference(query)),
+                atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
+            )
 
 
 @pytest.mark.skipif(
@@ -1670,706 +2987,6 @@ def test_mixed_namespaces_raise() -> None:
 
         # The rejected reassignment left the interpolator on its backend.
         assert interpolator.backend == "torch"
-
-
-@pytest.mark.parametrize(("name", "cast"), _FRAMEWORK_BACKENDS)
-def test_extrapolator_tracks_wrapped_backend_switch(
-    name: str, cast: Callable[[Any], Any]
-) -> None:
-    """
-    Test that an extrapolator tracks a backend switch of its wrapped
-    interpolator mutated in place after wrapping.
-    """
-
-    with array_api_enable(True):
-        interpolator = LinearInterpolator(_X, _Y)  # *NumPy* data.
-        extrapolator = Extrapolator(interpolator)
-        assert extrapolator.backend == "numpy"
-
-        interpolator.x = cast(_X)  # Switch the wrapped interpolator's backend.
-        assert interpolator.backend == name
-
-        query = cast(np.array([-1.0, 6.0]))  # Outside the domain: extrapolated.
-        result = extrapolator(query)
-        assert extrapolator.backend == name
-        assert detect_backend(result) == name
-
-        reference = Extrapolator(LinearInterpolator(cast(_X), cast(_Y)))
-        xp_assert_close(
-            as_ndarray(result),
-            as_ndarray(reference(query)),
-            atol=TOLERANCE_ABSOLUTE_TESTS * 0.1,
-        )
-
-
-# Backend class names shared across every backend submodule.
-_CLASS_NAMES = [t.__name__ for _, t, _, _ in _INTERPOLATOR_CASES]
-
-
-@pytest.mark.parametrize("class_name", _CLASS_NAMES)
-def test_backend_property_symmetry(class_name: str) -> None:
-    """
-    Test that every backend exposes the same property surface for a class.
-
-    :func:`colour.algebra.interpolation._dispatch._forward_properties` mirrors
-    the *NumPy* backend's properties onto the dispatcher, so a backend drifting
-    out of parallel would silently break the forwarded API. ``dtype`` is part of
-    the shared surface.
-    """
-
-    property_sets = {}
-    for name, _ in _BACKENDS:
-        module = importlib.import_module(
-            f"colour.algebra.interpolation.backends.{name}"
-        )
-        property_sets[name] = {
-            member
-            for member, value in inspect.getmembers(
-                getattr(module, class_name), lambda v: isinstance(v, property)
-            )
-        }
-
-    reference = property_sets["numpy"]
-    assert "dtype" in reference
-    for name, properties in property_sets.items():
-        assert properties == reference, (name, properties ^ reference)
-
-
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize(
-    ("interpolator_type", "x", "y"),
-    [pytest.param(t, x, y, id=i) for i, t, x, y in _INTERPOLATOR_CASES],
-)
-def test_dtype_honoured(
-    backend: tuple[str, Callable[[Any], Any]],
-    interpolator_type: type,
-    x: np.ndarray,
-    y: np.ndarray,
-    dtype: type,
-) -> None:
-    """Test that ``dtype`` sets the stored-data and output precision."""
-
-    _name, cast = backend
-
-    interpolator = interpolator_type(cast(x), cast(y), dtype=dtype)
-
-    dtype = (
-        np.float32
-        if str(getattr(interpolator.x, "device", "")).startswith("mps")
-        else dtype
-    )
-    assert as_ndarray(interpolator.x).dtype == np.dtype(dtype)
-    assert as_ndarray(interpolator.y).dtype == np.dtype(dtype)
-    assert as_ndarray(interpolator(cast(2.5))).dtype == np.dtype(dtype)
-
-    if _name == "jax" and interpolator_type is CubicSplineInterpolator:
-        for x_dtype, y_dtype in ((np.float32, np.float64), (np.float64, np.float32)):
-            knots = cast(x.astype(x_dtype))
-            ordinates = cast(y.astype(y_dtype))
-            mixed = interpolator_type(knots, ordinates)
-            expected_dtype = np.result_type(x_dtype, y_dtype)
-            assert as_ndarray(mixed.x).dtype == expected_dtype
-            assert as_ndarray(mixed.y).dtype == expected_dtype
-            xp_assert_close(
-                mixed(2.5),
-                interpolator_type(x, y)(2.5),
-                atol=TOLERANCE_ABSOLUTE_TESTS,
-            )
-            mixed = interpolator_type(
-                cast(x.astype(np.float32)), cast(y.astype(np.float32))
-            )
-            mixed.y = ordinates
-            mixed.x = knots
-            assert as_ndarray(mixed.x).dtype == expected_dtype
-            assert as_ndarray(mixed.y).dtype == expected_dtype
-            xp_assert_close(
-                mixed(2.5),
-                interpolator_type(x, y)(2.5),
-                atol=TOLERANCE_ABSOLUTE_TESTS,
-            )
-
-    if _name == "torch" and dtype == np.float64:
-        import torch  # noqa: PLC0415
-
-        original_dtype = torch.get_default_dtype()
-        torch.set_default_dtype(torch.float32)
-        try:
-            precise_x = [1.0 + i * 1e-8 for i in range(6)]
-            precise_y = torch.arange(6, dtype=torch.float64, device="cpu")
-            precise = interpolator_type(precise_x, precise_y, dtype=np.float64)
-            assert bool(torch.all(precise.x[1:] > precise.x[:-1]))
-            xp_assert_close(precise.x, np.array(precise_x), atol=0, rtol=0)
-            query = torch.tensor(1.0 + 2.5e-8, dtype=torch.float64, device="cpu")
-            expected = interpolator_type(np.array(precise_x), np.arange(6.0))(
-                float(query)
-            )
-            xp_assert_close(precise(query), expected, atol=TOLERANCE_ABSOLUTE_TESTS)
-            implicit = interpolator_type(precise_x, precise_y)
-            xp_assert_close(implicit.x, np.array(precise_x), atol=0, rtol=0)
-            precise.x = precise_x
-            precise.y = [float(i) + 1e-8 for i in range(6)]
-            xp_assert_close(precise.y, np.arange(6.0) + 1e-8, atol=0, rtol=0)
-        finally:
-            torch.set_default_dtype(original_dtype)
-
-    # Host views must remain valid in mixed constructors, setters and queries.
-    x_view = np.asarray(x)[::-1].copy()[::-1]
-    y_view = np.asarray(y)[::-1]
-    query_view = np.array([2.5, 2.5])[::-1]
-    # Compare views with contiguous data on the same backend: this checks
-    # layout handling independently of platform-specific float32 rounding.
-    reference = interpolator_type(
-        cast(np.ascontiguousarray(x_view)),
-        cast(np.ascontiguousarray(y_view)),
-        dtype=dtype,
-    )(cast(np.ascontiguousarray(query_view)))
-    host_reference = interpolator_type(
-        np.ascontiguousarray(x_view), np.ascontiguousarray(y_view), dtype=dtype
-    )(np.ascontiguousarray(query_view))
-    for knots, values in ((cast(x_view), y_view), (x_view, cast(y_view))):
-        viewed = interpolator_type(knots, values, dtype=dtype)
-        xp_assert_close(viewed(query_view), reference, atol=TOLERANCE_ABSOLUTE_TESTS)
-        viewed.x = x_view
-        viewed.y = y_view
-        # Both sources are now host arrays, so dispatch selects NumPy.
-        assert isinstance(viewed.x, np.ndarray)
-        xp_assert_close(
-            viewed(query_view), host_reference, atol=TOLERANCE_ABSOLUTE_TESTS
-        )
-
-    if interpolator_type is PchipInterpolator:
-        # Nonuniform intervals distinguish the harmonic-mean weights when
-        # either adjacent secant is much smaller than its neighbour.
-        devices = [None]
-        if _name == "torch":
-            import torch  # noqa: PLC0415
-
-            devices = [torch.device("cpu")]
-            if dtype == np.float32 and torch.backends.mps.is_available():
-                devices.append(torch.device("mps"))
-
-        for device in devices:
-
-            def native_pchip(a: Any, device_: Any = device) -> Any:
-                if _name == "torch":
-                    return torch.as_tensor(
-                        a, dtype=getattr(torch, np.dtype(dtype).name), device=device_
-                    )
-                return cast(a).astype(dtype)
-
-            for grid in ([0.0, 1.0, 3.0], [0.0, 1.0, 2.0]):
-                for raw, interval_index in (
-                    ([-1e20, -1.0, 0.0], 1),
-                    ([0.0, 1.0, 1e20], 0),
-                    ([1e20, 1.0, 0.0], 1),
-                    ([0.0, -1.0, -1e20], 0),
-                    ([0.0, 1.0, 3.0], 0),
-                    ([0.0, 2.0, 1.0], 1),
-                    ([0.0, 0.0, 1.0], 1),
-                ):
-                    rounded = np.asarray(raw, dtype=dtype).astype(np.float64)
-                    knots = native_pchip(grid)
-                    ordinates = native_pchip(rounded)
-                    control = scipy.interpolate.PchipInterpolator(grid, rounded)
-                    left, right = grid[interval_index : interval_index + 2]
-                    points = left + np.array([0.25, 0.5]) * (right - left)
-                    magnitude = max(1.0, float(np.max(np.abs(control(points)))))
-                    query_scale = (right - left) / 2
-                    for query_values in (points[0], points.reshape(1, 2)):
-                        query = native_pchip(query_values)
-                        with (
-                            torch.device("cpu")
-                            if _name == "torch"
-                            else contextlib.nullcontext()
-                        ):
-                            actual = PchipInterpolator(knots, ordinates, dtype=dtype)
-                            for order in range(4):
-                                result = actual(query, nu=order)
-                                assert result.shape == np.shape(query_values)
-                                assert result.dtype == ordinates.dtype
-                                assert getattr(result, "device", None) == getattr(
-                                    ordinates, "device", None
-                                )
-                                xp_assert_close(
-                                    as_ndarray(result).astype(np.float64)
-                                    * query_scale**order
-                                    / magnitude,
-                                    control(query_values, nu=order)
-                                    * query_scale**order
-                                    / magnitude,
-                                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                                    err_msg=f"{grid=} {raw=} {order=}",
-                                )
-                        if _name == "numpy":
-                            continue
-
-                        # Normalize ordinate perturbations component-wise: a
-                        # unit direction must resolve both the 1e20 and unit
-                        # ordinates without changing the active slope branch.
-                        scales = np.maximum(np.abs(rounded), 1.0)
-                        parameters = native_pchip(rounded / scales)
-                        native_scales = native_pchip(scales)
-                        # Canonical interval coordinates keep query tangents
-                        # comparable across the unequal interval widths.
-                        query = native_pchip((query_values - left) / query_scale - 1)
-
-                        def normalized_pchip(
-                            parameters_: Any,
-                            query_: Any,
-                            knots_: Any = knots,
-                            scales_: Any = native_scales,
-                            magnitude_: float = magnitude,
-                            left_: float = left,
-                            query_scale_: float = query_scale,
-                        ) -> Any:
-                            return (
-                                PchipInterpolator(
-                                    knots_, parameters_ * scales_, dtype=dtype
-                                )(left_ + (query_ + 1) * query_scale_)
-                                / magnitude_
-                            )
-
-                        with (
-                            torch.device("cpu")
-                            if _name == "torch"
-                            else contextlib.nullcontext()
-                        ):
-                            if _name == "torch":
-                                parameters = parameters.clone().requires_grad_(True)
-                                query = query.clone().requires_grad_(True)
-                                gradients = [
-                                    torch.autograd.grad(
-                                        normalized_pchip(parameters, query).sum(),
-                                        (parameters, query),
-                                    )
-                                ]
-                            else:
-                                import jax  # noqa: PLC0415
-                                import jax.numpy as jnp  # noqa: PLC0415
-
-                                def objective(parameters_: Any, query_: Any) -> Any:
-                                    return jnp.sum(
-                                        normalized_pchip(parameters_, query_)
-                                    )
-
-                                gradients = [
-                                    differentiate(objective, argnums=(0, 1))(
-                                        parameters, query
-                                    )
-                                    for differentiate in (jax.jacfwd, jax.jacrev)
-                                ]
-                        expected_query = (
-                            control(query_values, nu=1) * query_scale / magnitude
-                        )
-                        # A plateau's ordinate Jacobian is not defined at the
-                        # branch boundary; query derivatives remain defined.
-                        expected_parameters = []
-                        step = 1e-4
-                        for index in range(3):
-                            perturbation = np.zeros(3)
-                            perturbation[index] = step * scales[index]
-                            plus = scipy.interpolate.PchipInterpolator(
-                                grid, rounded + perturbation
-                            )(query_values)
-                            minus = scipy.interpolate.PchipInterpolator(
-                                grid, rounded - perturbation
-                            )(query_values)
-                            expected_parameters.append(
-                                np.sum(plus - minus) / (2 * step * magnitude)
-                            )
-                        for gradient_y, gradient_query in gradients:
-                            assert (
-                                getattr(gradient_y, "device", None) == parameters.device
-                            )
-                            assert (
-                                getattr(gradient_query, "device", None) == query.device
-                            )
-                            if raw[0] != raw[1]:
-                                xp_assert_close(
-                                    gradient_y,
-                                    expected_parameters,
-                                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                                    err_msg=f"{grid=} {raw=}",
-                                )
-                            xp_assert_close(
-                                gradient_query,
-                                expected_query,
-                                atol=TOLERANCE_ABSOLUTE_TESTS,
-                                err_msg=f"{grid=} {raw=}",
-                            )
-
-    if dtype == np.float32 and interpolator_type in (
-        PchipInterpolator,
-        SpragueInterpolator,
-    ):
-        # Reference calculations use the exact rounded float32 ordinates in
-        # float64, so the comparison does not hide input quantization.
-        knots = np.arange(6, dtype=np.float32)
-        queries = np.array([1.25, 2.5], dtype=np.float32)
-        offset_values = (2e38 + np.arange(6) * 1e36).astype(np.float32)
-        profiles = (
-            np.full(6, 2e38, dtype=np.float32),
-            offset_values,
-            np.full(6, 1e36, dtype=np.float32),
-            np.array([-2e38, -1e38, 0, 1e38, 2e38, 2.5e38], dtype=np.float32),
-        )
-        devices: list[Any] = [None]
-        if _name == "torch":
-            import torch  # noqa: PLC0415
-
-            devices = [torch.device("cpu")]
-            if torch.backends.mps.is_available():
-                devices.append(torch.device("mps"))
-
-        for device in devices:
-
-            def native(a: Any, device_: Any = device) -> Any:
-                if _name == "torch":
-                    return torch.as_tensor(a, dtype=torch.float32, device=device_)
-                result = cast(a)
-                return result.astype(np.float32) if _name == "jax" else result
-
-            for values in profiles:
-                expected = interpolator_type(knots, values, dtype=np.float64)(queries)
-                ordinates = native(values)
-                large = interpolator_type(native(knots), ordinates)
-                result = large(native(queries))
-                assert result.dtype == ordinates.dtype
-                assert getattr(result, "device", None) == getattr(
-                    ordinates, "device", None
-                )
-                xp_assert_close(
-                    as_ndarray(result) / 1e38,
-                    as_ndarray(expected) / 1e38,
-                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                )
-
-            if _name == "numpy":
-                continue
-
-            # A scalar objective avoids overflowing a sum of large outputs;
-            # raw ordinate derivatives remain ordinary interpolation weights.
-            query = native(np.float32(1.25))
-            ordinates = native(offset_values)
-            x_native = native(knots)
-
-            def evaluate(values: Any, point: Any, knots_: Any = x_native) -> Any:
-                return interpolator_type(knots_, values)(point)
-
-            values_64 = offset_values.astype(np.float64)
-            reference = interpolator_type(knots, values_64, dtype=np.float64)
-            step = 1e31
-            weights = []
-            for index in range(len(values_64)):
-                perturbation = np.zeros_like(values_64)
-                perturbation[index] = step
-                weights.append(
-                    (
-                        interpolator_type(
-                            knots, values_64 + perturbation, dtype=np.float64
-                        )(1.25)
-                        - interpolator_type(
-                            knots, values_64 - perturbation, dtype=np.float64
-                        )(1.25)
-                    )
-                    / (2 * step)
-                )
-            query_derivative = (
-                scipy.interpolate.PchipInterpolator(knots, values_64)(1.25, nu=1)
-                if interpolator_type is PchipInterpolator
-                else (reference(1.251) - reference(1.249)) / 0.002
-            )
-            if _name == "torch":
-                ordinates = ordinates.clone().requires_grad_(True)
-                query = query.clone().requires_grad_(True)
-                offset_result = interpolator_type(x_native, ordinates)(query)
-                gradients = [torch.autograd.grad(offset_result, (ordinates, query))]
-            else:
-                import jax  # noqa: PLC0415
-
-                gradients = [
-                    jax.jacfwd(evaluate, argnums=(0, 1))(ordinates, query),
-                    jax.jacrev(evaluate, argnums=(0, 1))(ordinates, query),
-                ]
-            for gradient_y, gradient_query in gradients:
-                assert getattr(gradient_y, "device", None) == ordinates.device
-                assert getattr(gradient_query, "device", None) == query.device
-                xp_assert_close(gradient_y, weights, atol=TOLERANCE_ABSOLUTE_TESTS)
-                xp_assert_close(
-                    as_ndarray(gradient_query) / 1e36,
-                    query_derivative / 1e36,
-                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                )
-
-            if interpolator_type is SpragueInterpolator:
-                knot_profiles = []
-                for index in (0, 2, 5):
-                    values = np.full(6, 1e38, dtype=np.float32)
-                    values[index] = 1e-35
-                    knot_profiles.append(
-                        (values, (float(index), min(index + 0.75, 4.75)))
-                    )
-                knot_profiles.extend(
-                    (values, (1.25, 4.75)) for values in (offset_values, profiles[-1])
-                )
-                for values, points in knot_profiles:
-                    for rank_2 in (False, True):
-                        data = (
-                            np.stack([values, values / 2], axis=-1)
-                            if rank_2
-                            else values
-                        )
-                        ordinates = native(data)
-                        short_knots = native(knots)
-
-                        def sprague(
-                            data_: Any,
-                            point_: Any,
-                            knots_: Any = short_knots,
-                            rank_2_: bool = rank_2,
-                        ) -> Any:
-                            result_ = SpragueInterpolator(knots_, data_)(point_)
-                            return result_[0] if rank_2_ else result_
-
-                        # Unit-basis interpolation is an independent ordinate
-                        # Jacobian oracle for this linear-in-data interpolator.
-                        basis = np.eye(6)
-                        control = SpragueInterpolator(
-                            knots, data.astype(np.float64), dtype=np.float64
-                        )
-                        query_control = SpragueInterpolator(
-                            knots, values.astype(np.float64) / 1e38, dtype=np.float64
-                        )
-                        for point in points:
-                            query = native(np.float32(point))
-                            result = SpragueInterpolator(short_knots, ordinates)(query)
-                            assert getattr(result, "device", None) == ordinates.device
-                            if point in knots:
-                                xp_assert_equal(result, ordinates[int(point)])
-                            else:
-                                xp_assert_close(
-                                    as_ndarray(result).astype(np.float64) / 1e38,
-                                    control(point) / 1e38,
-                                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                                )
-                            weights = np.array(
-                                [
-                                    SpragueInterpolator(
-                                        knots, column, dtype=np.float64
-                                    )(point)
-                                    for column in basis
-                                ]
-                            )
-                            if rank_2:
-                                weights = np.stack(
-                                    [weights, np.zeros_like(weights)], axis=-1
-                                )
-                            step = 1e-5
-                            if point == 0:
-                                query_derivative = (
-                                    -3 * query_control(point)
-                                    + 4 * query_control(point + step)
-                                    - query_control(point + 2 * step)
-                                ) / (2 * step)
-                            elif point == 5:
-                                query_derivative = (
-                                    3 * query_control(point)
-                                    - 4 * query_control(point - step)
-                                    + query_control(point - 2 * step)
-                                ) / (2 * step)
-                            else:
-                                query_derivative = (
-                                    query_control(point + step)
-                                    - query_control(point - step)
-                                ) / (2 * step)
-                            if _name == "torch":
-                                tracked = ordinates.clone().requires_grad_(True)
-                                tracked_query = query.clone().requires_grad_(True)
-                                gradients = [
-                                    torch.autograd.grad(
-                                        sprague(tracked, tracked_query),
-                                        (tracked, tracked_query),
-                                    )
-                                ]
-                            else:
-                                gradients = [
-                                    jax.jacfwd(sprague, argnums=(0, 1))(
-                                        ordinates, query
-                                    ),
-                                    jax.jacrev(sprague, argnums=(0, 1))(
-                                        ordinates, query
-                                    ),
-                                ]
-                            for gradient_y, gradient_query in gradients:
-                                assert (
-                                    getattr(gradient_y, "device", None)
-                                    == ordinates.device
-                                )
-                                assert (
-                                    getattr(gradient_query, "device", None)
-                                    == query.device
-                                )
-                                xp_assert_close(
-                                    gradient_y, weights, atol=TOLERANCE_ABSOLUTE_TESTS
-                                )
-                                xp_assert_close(
-                                    as_ndarray(gradient_query).astype(np.float64)
-                                    / 1e38,
-                                    query_derivative,
-                                    atol=TOLERANCE_ABSOLUTE_TESTS,
-                                )
-
-            if interpolator_type is PchipInterpolator:
-                # Tiny/huge adjacent slopes must not invert an underflowed
-                # ratio. The weights follow from the Hermite basis at t=1/2.
-                slope_cases = (
-                    ([0, 1, 2], [0, 1e-20, 1e38], 0.5, [0.75, 0.25, 0], 1e-20),
-                    ([0, 1, 2], [-1e38, -1e-20, 0], 1.5, [0, 0.25, 0.75], 1e-20),
-                    ([0, 1, 2], [0, 1e-20, 2e-20], 0.5, [0.375, 0.75, -0.125], 1e-20),
-                    ([0, 1, 2], [0, 1e20, 2e20], 0.5, [0.375, 0.75, -0.125], 1e20),
-                    ([0, 1, 2], [-2e38, 0, 2e38], 0.5, [0.375, 0.75, -0.125], 1e38),
-                    ([0, 1, 3], [0, 2e38, -2e38], 0.5, [1 / 3, 0.6875, -1 / 48], 1e38),
-                    ([0, 1, 2], [0, 1e-35, 1e38], 0.5, [0.75, 0.25, 0], 1e-35),
-                    ([0, 1, 2], [1e-35, 1e38, 2e38], 0.0, [1, 0, 0], 1e-35),
-                    ([0, 1, 2], [2e38, 1e38, 1e-35], 2.0, [0, 0, 1], 1e-35),
-                    ([0, 1, 2], [-2e38, 1e-35, 2e38], 1.0, [0, 1, 0], 1e-35),
-                )
-                peak_cases = []
-                for span in (np.float32(1), np.float32(1e-6)):
-                    grid = (np.arange(3, dtype=np.float32) * span).tolist()
-                    points = (
-                        float(span * np.float32(0.75)),
-                        float(span),
-                        float(span * np.float32(1.25)),
-                        float(np.nextafter(span, np.float32(0))),
-                        float(np.nextafter(span, np.float32(2))),
-                    )
-                    if span != 1:
-                        # Away from this narrow peak the true query derivative
-                        # exceeds float32; keep representable knot/neighbor
-                        # controls.
-                        points = points[1:2] + points[3:]
-                    for point in points:
-                        t = point / float(span)
-                        if t <= 1:
-                            weights = [
-                                0.5 * t**3 - 1.5 * t + 1,
-                                -(t**2) + 2 * t,
-                                -0.5 * t**3 + t**2 - 0.5 * t,
-                            ]
-                        else:
-                            u = t - 1
-                            weights = [
-                                0.5 * (u**3 - u**2),
-                                1 - u**2,
-                                -0.5 * u**3 + 1.5 * u**2,
-                            ]
-                        peak_cases.append(
-                            (grid, [-2e38, 2e38, -2e38], point, weights, 1e38)
-                        )
-                slope_cases = (*slope_cases, *peak_cases)
-                for grid, raw, point, expected_weights, magnitude in slope_cases:
-                    rounded = np.asarray(raw, dtype=np.float32)
-                    ordinates = native(rounded)
-                    query = native(np.float32(point))
-                    short_knots = native(np.asarray(grid, dtype=np.float32))
-
-                    def pchip(
-                        values: Any, point: Any, knots_: Any = short_knots
-                    ) -> Any:
-                        return PchipInterpolator(knots_, values)(point)
-
-                    control = scipy.interpolate.PchipInterpolator(
-                        grid, rounded.astype(np.float64)
-                    )
-                    value = pchip(ordinates, query)
-                    assert getattr(value, "device", None) == ordinates.device
-                    # At an exact knot the supplied ordinate is the oracle;
-                    # even float64 polynomial evaluation can cancel tiny values.
-                    expected_value = (
-                        float(
-                            rounded[
-                                next(
-                                    index
-                                    for index, knot in enumerate(grid)
-                                    if point == knot
-                                )
-                            ]
-                        )
-                        if point in grid
-                        else control(point)
-                    )
-                    xp_assert_close(
-                        as_ndarray(value).astype(np.float64) / magnitude,
-                        expected_value / magnitude,
-                        atol=TOLERANCE_ABSOLUTE_TESTS,
-                    )
-                    for order in (1, 2, 3):
-                        expected = control(point, nu=order)
-                        if abs(expected) <= np.finfo(np.float32).max:
-                            derivative = PchipInterpolator(short_knots, ordinates)(
-                                query, nu=order
-                            )
-                            xp_assert_close(
-                                as_ndarray(derivative).astype(np.float64) / magnitude,
-                                expected / magnitude,
-                                atol=TOLERANCE_ABSOLUTE_TESTS,
-                                err_msg=f"{grid=} {raw=} {point=} {order=}",
-                            )
-                    if _name == "torch":
-                        ordinates = ordinates.clone().requires_grad_(True)
-                        query = query.clone().requires_grad_(True)
-                        gradients = [
-                            torch.autograd.grad(
-                                pchip(ordinates, query), (ordinates, query)
-                            )
-                        ]
-                    else:
-                        gradients = [
-                            jax.jacfwd(pchip, argnums=(0, 1))(ordinates, query),
-                            jax.jacrev(pchip, argnums=(0, 1))(ordinates, query),
-                        ]
-                    for gradient_y, gradient_query in gradients:
-                        assert getattr(gradient_y, "device", None) == ordinates.device
-                        assert getattr(gradient_query, "device", None) == query.device
-                        xp_assert_close(
-                            gradient_y,
-                            expected_weights,
-                            atol=TOLERANCE_ABSOLUTE_TESTS,
-                            err_msg=f"{grid=} {raw=} {point=}",
-                        )
-                        query_reference = control(point, nu=1)
-                        query_scale = magnitude
-                        if raw[0] == raw[2] == -raw[1]:
-                            span = float(grid[1])
-                            query_reference = (
-                                -4 * float(rounded[1]) * (point - span) / span**2
-                            )
-                            query_scale = (
-                                abs(query_reference) if query_reference else magnitude
-                            )
-                        xp_assert_close(
-                            as_ndarray(gradient_query).astype(np.float64) / query_scale,
-                            query_reference / query_scale,
-                            atol=TOLERANCE_ABSOLUTE_TESTS,
-                            err_msg=f"{grid=} {raw=} {point=}",
-                        )
-
-
-@pytest.mark.parametrize(
-    "interpolator_type", [LinearInterpolator, NearestNeighbourInterpolator]
-)
-def test_dtype_positional(
-    backend: tuple[str, Callable[[Any], Any]],
-    interpolator_type: type,
-) -> None:
-    """Test that ``dtype`` may be passed positionally, matching the prior API."""
-
-    _name, cast = backend
-
-    interpolator = interpolator_type(cast(_X), cast(_Y), np.float32)
-
-    assert as_ndarray(interpolator.x).dtype == np.dtype(np.float32)
 
 
 def test_default_dtype_numpy() -> None:

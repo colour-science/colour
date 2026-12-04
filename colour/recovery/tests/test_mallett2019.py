@@ -67,15 +67,80 @@ class FixtureMallett2019:
         self._sd_D65 = reshape_sd(SDS_ILLUMINANTS["D65"], self._cmfs.shape)
         self._xy_D65 = CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D65"]
 
-    def check_basis_functions(self) -> None:
+
+class TestSpectralPrimaryDecompositionMallett2019(FixtureMallett2019):
+    """
+    Define :func:`colour.recovery.mallett2019.\
+spectral_primary_decomposition_Mallett2019` definition unit tests methods.
+    """
+
+    def setup_method(self) -> None:
+        """Initialise the common tests attributes."""
+
+        self._RGB_colourspace = RGB_COLOURSPACE_PAL_SECAM
+
+    def test_spectral_primary_decomposition_Mallett2019(self) -> None:
         """
-        Test :func:`colour.recovery.RGB_to_sd_Mallett2019` definition or the
-        more specialised :func:`colour.recovery.RGB_to_sd_Mallett2019`
+        Test :func:`colour.recovery.mallett2019.\
+test_spectral_primary_decomposition_Mallett2019` definition.
+        """
+
+        for optimisation_kwargs in (None, {"options": {"maxiter": 10}}):
+            self._basis = spectral_primary_decomposition_Mallett2019(
+                self._RGB_colourspace,
+                self._cmfs,
+                self._sd_D65,
+                optimisation_kwargs=optimisation_kwargs,
+            )
+
+            RGB = np.full(3, 1.0)
+            sd = RGB_to_sd_Mallett2019(RGB, self._basis)
+            assert np.var(sd.values) < 1e-5
+
+            # Check if the primaries or their combination exceeds the [0, 1] range.
+            lower = np.zeros_like(sd.values) - 1e-12
+            upper = np.ones_like(sd.values) + 1e12
+            for RGB in [[1, 1, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1]]:
+                sd = RGB_to_sd_Mallett2019(RGB, self._basis)
+                np.testing.assert_array_less(sd.values, upper)
+                np.testing.assert_array_less(lower, sd.values)
+
+            # Check Delta E's using a colour checker.
+            for name, sd in SDS_COLOURCHECKERS["ColorChecker N Ohta"].items():
+                XYZ = sd_to_XYZ(sd, self._cmfs, self._sd_D65) / 100
+                Lab = XYZ_to_Lab(XYZ, self._xy_D65)
+                RGB = XYZ_to_RGB(XYZ, self._RGB_colourspace, self._xy_D65)
+
+                recovered_sd = RGB_to_sd_Mallett2019(RGB, self._basis)
+                recovered_XYZ = sd_to_XYZ(recovered_sd, self._cmfs, self._sd_D65) / 100
+                recovered_Lab = XYZ_to_Lab(recovered_XYZ, self._xy_D65)
+
+                error = delta_E_CIE1976(Lab, recovered_Lab)
+
+                if error > 4 * JND_CIE1976 / 100:  # pragma: no cover
+                    pytest.fail(f'Delta E for "{name}" is {error}!')
+
+
+class TestRGB_to_sd_Mallett2019(FixtureMallett2019):
+    """
+    Define :func:`colour.recovery.mallett2019.RGB_to_sd_Mallett2019` definition
+    unit tests methods.
+    """
+
+    def setup_method(self) -> None:
+        """Initialise the common tests attributes."""
+
+        self._RGB_colourspace = RGB_COLOURSPACE_sRGB
+        self._basis = MSDS_BASIS_FUNCTIONS_sRGB_MALLETT2019
+
+    def test_RGB_to_sd_Mallett2019(
+        self, xp: ModuleType, request: pytest.FixtureRequest
+    ) -> None:
+        """
+        Test :func:`colour.recovery.mallett2019.RGB_to_sd_Mallett2019`
         definition.
         """
 
-        # Make sure the white point is reconstructed as a perfectly flat
-        # spectrum.
         RGB = np.full(3, 1.0)
         sd = RGB_to_sd_Mallett2019(RGB, self._basis)
         assert np.var(sd.values) < 1e-5
@@ -102,62 +167,6 @@ class FixtureMallett2019:
 
             if error > 4 * JND_CIE1976 / 100:  # pragma: no cover
                 pytest.fail(f'Delta E for "{name}" is {error}!')
-
-
-class TestSpectralPrimaryDecompositionMallett2019(FixtureMallett2019):
-    """
-    Define :func:`colour.recovery.mallett2019.\
-spectral_primary_decomposition_Mallett2019` definition unit tests methods.
-    """
-
-    def setup_method(self) -> None:
-        """Initialise the common tests attributes."""
-
-        self._RGB_colourspace = RGB_COLOURSPACE_PAL_SECAM
-
-    def test_spectral_primary_decomposition_Mallett2019(self) -> None:
-        """
-        Test :func:`colour.recovery.mallett2019.\
-test_spectral_primary_decomposition_Mallett2019` definition.
-        """
-
-        self._basis = spectral_primary_decomposition_Mallett2019(
-            self._RGB_colourspace, self._cmfs, self._sd_D65
-        )
-
-        self.check_basis_functions()
-
-        self._basis = spectral_primary_decomposition_Mallett2019(
-            self._RGB_colourspace,
-            self._cmfs,
-            self._sd_D65,
-            optimisation_kwargs={"options": {"maxiter": 10}},
-        )
-
-        self.check_basis_functions()
-
-
-class TestRGB_to_sd_Mallett2019(FixtureMallett2019):
-    """
-    Define :func:`colour.recovery.mallett2019.RGB_to_sd_Mallett2019` definition
-    unit tests methods.
-    """
-
-    def setup_method(self) -> None:
-        """Initialise the common tests attributes."""
-
-        self._RGB_colourspace = RGB_COLOURSPACE_sRGB
-        self._basis = MSDS_BASIS_FUNCTIONS_sRGB_MALLETT2019
-
-    def test_RGB_to_sd_Mallett2019(
-        self, xp: ModuleType, request: pytest.FixtureRequest
-    ) -> None:
-        """
-        Test :func:`colour.recovery.mallett2019.RGB_to_sd_Mallett2019`
-        definition.
-        """
-
-        self.check_basis_functions()
 
         basis = self._basis.copy(xp=np)
         native = xp_as_array(basis.values, xp=xp)

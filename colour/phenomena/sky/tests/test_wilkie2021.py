@@ -35,6 +35,7 @@ __status__ = "Production"
 
 __all__ = [
     "TestSkyDatasetWilkie2021",
+    "TestReducedSkyDatasetWilkie2021",
     "TestSkyParametersWilkie2021",
     "TestComputeSkyParametersWilkie2021",
     "TestSkyRadianceWilkie2021",
@@ -233,9 +234,7 @@ class TestSkyDatasetWilkie2021:
     class unit tests methods.
     """
 
-    def test_required_attributes(
-        self, xp: ModuleType, request: pytest.FixtureRequest
-    ) -> None:
+    def test_required_attributes(self) -> None:
         """Test the presence of required attributes."""
 
         required_attributes = (
@@ -262,6 +261,46 @@ class TestSkyDatasetWilkie2021:
         field_names = {f.name for f in fields(SkyDataset_Wilkie2021)}
         for attribute in required_attributes:
             assert attribute in field_names
+
+    @pytest.mark.skipif(
+        not DATASET_AVAILABLE,
+        reason=f"Prague Sky Model dataset not found at {DATASET_PATH}",
+    )
+    def test_read(self) -> None:
+        """
+        Test :meth:`colour.phenomena.sky.wilkie2021.\
+SkyDataset_Wilkie2021.read` method.
+        """
+
+        dataset = SkyDataset_Wilkie2021(DATASET_PATH)
+
+        assert isinstance(dataset, SkyDataset_Wilkie2021)
+        assert dataset.channels == 11
+        xp_assert_close(dataset.channel_start, 320.0)
+        xp_assert_close(dataset.channel_width, 40.0)
+        assert len(dataset.visibilities_radiance) >= 1
+        assert len(dataset.albedos_radiance) >= 1
+        assert len(dataset.altitudes_radiance) >= 1
+        assert len(dataset.elevations_radiance) >= 1
+        assert len(dataset.data_radiance) > 0
+        assert len(dataset.data_transmittance_u) > 0
+        assert len(dataset.data_transmittance_v) > 0
+
+    def test_read_file_not_found(self) -> None:
+        """
+        Test :meth:`colour.phenomena.sky.wilkie2021.\
+SkyDataset_Wilkie2021.read` method with a missing file.
+        """
+
+        with pytest.raises(FileNotFoundError):
+            SkyDataset_Wilkie2021("/nonexistent/path.dat")
+
+
+class TestReducedSkyDatasetWilkie2021:
+    """Test each sky model operation without downloading the full dataset."""
+
+    def test_sky_radiance_Wilkie2021(self, xp: ModuleType) -> None:
+        """Test native and host wavelengths with the reduced dataset."""
 
         # A reduced dataset exercises evaluation without the external download.
         dataset = SkyDataset_Wilkie2021(path="")
@@ -300,46 +339,99 @@ class TestSkyDatasetWilkie2021:
             albedo=0.5,
         )
         wavelength = xp_as_array([300.0, 405.0], xp=xp)
-        # Explicit device inputs must work independently of the creation default.
+
         with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
-            radiance = sky_radiance_Wilkie2021(dataset, parameters, wavelength)
+            result = sky_radiance_Wilkie2021(dataset, parameters, wavelength)
             xp_assert_close(
-                radiance, [[0.0, 5.25], [0.0, 6.29]], atol=TOLERANCE_ABSOLUTE_TESTS
+                result, [[0.0, 5.25], [0.0, 6.29]], atol=TOLERANCE_ABSOLUTE_TESTS
             )
-            transmittance = sky_transmittance_Wilkie2021(
+            if hasattr(angles, "device"):
+                assert result.device == angles.device
+
+            out_of_range = sky_radiance_Wilkie2021(dataset, parameters, wavelength[:1])
+            xp_assert_equal(out_of_range, np.zeros((2, 1)))
+            if hasattr(angles, "device"):
+                assert out_of_range.device == angles.device
+
+            parameters.gamma = angles * 0.0
+            host_result = sky_radiance_Wilkie2021(
+                dataset, parameters, as_ndarray(wavelength)
+            )
+            xp_assert_close(
+                host_result, [[0.0, 3.5], [0.0, 3.7]], atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            if hasattr(angles, "device"):
+                assert host_result.device == angles.device
+
+    def test_sky_transmittance_Wilkie2021(
+        self, xp: ModuleType, request: pytest.FixtureRequest
+    ) -> None:
+        """Test native and host wavelengths with the reduced dataset."""
+
+        # A reduced dataset exercises evaluation without the external download.
+        dataset = SkyDataset_Wilkie2021(path="")
+        dataset.channels = 1
+        dataset.channel_start = 400
+        dataset.channel_width = 10
+        for name in (
+            "visibilities_radiance",
+            "albedos_radiance",
+            "altitudes_radiance",
+            "elevations_radiance",
+            "altitudes_transmittance",
+            "visibilities_transmittance",
+        ):
+            setattr(dataset, name, np.array([0.0, 1.0]))
+        metadata = dataset.metadata_radiance
+        metadata.rank = 1
+        metadata.sun_stride = metadata.zenith_stride = 2
+        metadata.zenith_offset = 2
+        metadata.sun_break_points = metadata.zenith_break_points = np.array([0.0, 1.0])
+        metadata.total_coefficients_single_configuration = 4
+        dataset.data_radiance = np.tile([1.0, 2.0, 3.0, 4.0], 16)
+        dataset.altitude_dimension = dataset.distance_dimension = 2
+        dataset.rank_transmittance = 2
+        dataset.data_transmittance_u = np.full(16, 0.5)
+        dataset.data_transmittance_v = np.full(8, 0.5)
+        angles = xp_as_array([0.5, 0.7], xp=xp)
+        parameters = SkyParameters_Wilkie2021(
+            theta=angles,
+            gamma=angles,
+            shadow=angles,
+            zero=angles,
+            elevation=angles * 0 + 0.005,
+            altitude=angles * 0 + 0.5,
+            visibility=0.5,
+            albedo=0.5,
+        )
+        wavelength = xp_as_array([300.0, 405.0], xp=xp)
+
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            result = sky_transmittance_Wilkie2021(
                 dataset, parameters, wavelength, distance=0
             )
             xp_assert_close(
-                transmittance, [[0.0, 0.25], [0.0, 0.25]], atol=TOLERANCE_ABSOLUTE_TESTS
+                result, [[0.0, 0.25], [0.0, 0.25]], atol=TOLERANCE_ABSOLUTE_TESTS
             )
-            for function in (
-                sky_radiance_Wilkie2021,
-                sky_transmittance_Wilkie2021,
-                sun_radiance_Wilkie2021,
-            ):
-                result = function(dataset, parameters, wavelength[:1])
-                xp_assert_equal(result, np.zeros((2, 1)))
-                if hasattr(angles, "device"):
-                    assert result.device == angles.device
-            sun = sun_radiance_Wilkie2021(dataset, parameters, wavelength)
-            xp_assert_equal(sun, np.zeros((2, 2)))
-            parameters.gamma = angles * 0.0
-            sun = sun_radiance_Wilkie2021(dataset, parameters, wavelength)
-            assert np.all(as_ndarray(sun)[..., 1] > 0)
-            for result in (radiance, transmittance, sun):
-                if hasattr(angles, "device"):
-                    assert result.device == angles.device
+            if hasattr(angles, "device"):
+                assert result.device == angles.device
 
-            # Host wavelength data also follows the native parameter arrays.
-            for function, reference in (
-                (sky_radiance_Wilkie2021, [[0.0, 3.5], [0.0, 3.7]]),
-                (sky_transmittance_Wilkie2021, [[0.0, 0.25], [0.0, 0.25]]),
-                (sun_radiance_Wilkie2021, as_ndarray(sun)),
-            ):
-                result = function(dataset, parameters, as_ndarray(wavelength))
-                xp_assert_close(result, reference, atol=TOLERANCE_ABSOLUTE_TESTS)
-                if hasattr(angles, "device"):
-                    assert result.device == angles.device
+            out_of_range = sky_transmittance_Wilkie2021(
+                dataset, parameters, wavelength[:1]
+            )
+            xp_assert_equal(out_of_range, np.zeros((2, 1)))
+            if hasattr(angles, "device"):
+                assert out_of_range.device == angles.device
+
+            parameters.gamma = angles * 0.0
+            host_result = sky_transmittance_Wilkie2021(
+                dataset, parameters, as_ndarray(wavelength)
+            )
+            xp_assert_close(
+                host_result, [[0.0, 0.25], [0.0, 0.25]], atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            if hasattr(angles, "device"):
+                assert host_result.device == angles.device
 
         # Nonconstant coefficients expose physical viewing-distance sensitivity,
         # even when distance is the only native input and creation defaults to CPU.
@@ -378,38 +470,71 @@ class TestSkyDatasetWilkie2021:
             )
             assert xp.all(gradient != 0)
 
-    @pytest.mark.skipif(
-        not DATASET_AVAILABLE,
-        reason=f"Prague Sky Model dataset not found at {DATASET_PATH}",
-    )
-    def test_read(self) -> None:
-        """
-        Test :meth:`colour.phenomena.sky.wilkie2021.\
-SkyDataset_Wilkie2021.read` method.
-        """
+    def test_sun_radiance_Wilkie2021(self, xp: ModuleType) -> None:
+        """Test native and host wavelengths with the reduced dataset."""
 
-        dataset = SkyDataset_Wilkie2021(DATASET_PATH)
+        # A reduced dataset exercises evaluation without the external download.
+        dataset = SkyDataset_Wilkie2021(path="")
+        dataset.channels = 1
+        dataset.channel_start = 400
+        dataset.channel_width = 10
+        for name in (
+            "visibilities_radiance",
+            "albedos_radiance",
+            "altitudes_radiance",
+            "elevations_radiance",
+            "altitudes_transmittance",
+            "visibilities_transmittance",
+        ):
+            setattr(dataset, name, np.array([0.0, 1.0]))
+        metadata = dataset.metadata_radiance
+        metadata.rank = 1
+        metadata.sun_stride = metadata.zenith_stride = 2
+        metadata.zenith_offset = 2
+        metadata.sun_break_points = metadata.zenith_break_points = np.array([0.0, 1.0])
+        metadata.total_coefficients_single_configuration = 4
+        dataset.data_radiance = np.tile([1.0, 2.0, 3.0, 4.0], 16)
+        dataset.altitude_dimension = dataset.distance_dimension = 2
+        dataset.rank_transmittance = 2
+        dataset.data_transmittance_u = np.full(16, 0.5)
+        dataset.data_transmittance_v = np.full(8, 0.5)
+        angles = xp_as_array([0.5, 0.7], xp=xp)
+        parameters = SkyParameters_Wilkie2021(
+            theta=angles,
+            gamma=angles,
+            shadow=angles,
+            zero=angles,
+            elevation=angles * 0 + 0.005,
+            altitude=angles * 0 + 0.5,
+            visibility=0.5,
+            albedo=0.5,
+        )
+        wavelength = xp_as_array([300.0, 405.0], xp=xp)
 
-        assert isinstance(dataset, SkyDataset_Wilkie2021)
-        assert dataset.channels == 11
-        xp_assert_close(dataset.channel_start, 320.0)
-        xp_assert_close(dataset.channel_width, 40.0)
-        assert len(dataset.visibilities_radiance) >= 1
-        assert len(dataset.albedos_radiance) >= 1
-        assert len(dataset.altitudes_radiance) >= 1
-        assert len(dataset.elevations_radiance) >= 1
-        assert len(dataset.data_radiance) > 0
-        assert len(dataset.data_transmittance_u) > 0
-        assert len(dataset.data_transmittance_v) > 0
+        with xp.device("cpu") if xp.__name__ == "torch" else nullcontext():
+            result = sun_radiance_Wilkie2021(dataset, parameters, wavelength)
+            xp_assert_close(result, np.zeros((2, 2)), atol=TOLERANCE_ABSOLUTE_TESTS)
+            if hasattr(angles, "device"):
+                assert result.device == angles.device
 
-    def test_read_file_not_found(self) -> None:
-        """
-        Test :meth:`colour.phenomena.sky.wilkie2021.\
-SkyDataset_Wilkie2021.read` method with a missing file.
-        """
+            out_of_range = sun_radiance_Wilkie2021(dataset, parameters, wavelength[:1])
+            xp_assert_equal(out_of_range, np.zeros((2, 1)))
+            if hasattr(angles, "device"):
+                assert out_of_range.device == angles.device
 
-        with pytest.raises(FileNotFoundError):
-            SkyDataset_Wilkie2021("/nonexistent/path.dat")
+            parameters.gamma = angles * 0.0
+            result = sun_radiance_Wilkie2021(dataset, parameters, wavelength)
+            assert np.all(as_ndarray(result)[..., 1] > 0)
+            if hasattr(angles, "device"):
+                assert result.device == angles.device
+            host_result = sun_radiance_Wilkie2021(
+                dataset, parameters, as_ndarray(wavelength)
+            )
+            xp_assert_close(
+                host_result, as_ndarray(result), atol=TOLERANCE_ABSOLUTE_TESTS
+            )
+            if hasattr(angles, "device"):
+                assert host_result.device == angles.device
 
 
 class TestSkyParametersWilkie2021:
