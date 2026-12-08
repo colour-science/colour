@@ -82,6 +82,13 @@ def _torch_partials() -> Callable:
     return WithPartials.apply
 
 
+def constant(xp: Any, value: Any) -> Any:
+    """Hold an operand constant when providing its derivative separately."""
+    if is_jax_namespace(xp):
+        return importlib.import_module("jax").lax.stop_gradient(value)
+    return value.detach()
+
+
 def with_partials(xp: Any, value: Any, operands: tuple, partials: tuple) -> Any:
     """Supply local Cartesian partials of a value to the active AD backend."""
     if is_jax_namespace(xp):
@@ -148,30 +155,28 @@ def hue_difference(
     coordinates: tuple,
     radii: tuple,
     value: Any,
-    half_angle: Any,
+    orientation: Any,
     *,
     signed: bool,
 ) -> Any:
-    """Differentiate the half-angle formula in Cartesian coordinates."""
+    """Differentiate the half-angle chord using the two unit hue vectors."""
     a1, b1, a2, b2 = coordinates
     r1, r2 = radii
     u1, v1, u2, v2 = _ordered(xp, (a1 / r1, b1 / r1, a2 / r2, b2 / r2))
-    sine, cosine = xp.sin(half_angle), xp.cos(half_angle)
-    if not signed:
-        cosine = xp.sign(sine) * cosine
-        sine = xp.abs(sine)
+    # The Lab partials point perpendicular to the mean hue. For nearby
+    # hues rotate their sum. For distant hues their difference gives
+    # the same direction without cancellation near 180 degrees.
+    wide = u1 * u2 + v1 * v2 < 0
+    nx = xp.where(wide, u1 - u2, v1 + v2)
+    ny = xp.where(wide, v1 - v2, -(u1 + u2))
+    norm = xp.hypot(nx, ny)
+    sign = xp.where(wide if signed else ~wide, orientation, 1)
+    divisor = xp.where(norm == 0, 1, norm)
+    nx, ny = _ordered(xp, (sign * nx / divisor, sign * ny / divisor))
     root1, root2 = _ordered(xp, (xp.sqrt(r1), xp.sqrt(r2)))
     scale1, scale2 = _ordered(xp, (root2 / root1, root1 / root2))
     return with_partials(
-        xp,
-        value,
-        coordinates,
-        (
-            scale1 * (sine * u1 + cosine * v1),
-            scale1 * (sine * v1 - cosine * u1),
-            scale2 * (sine * u2 - cosine * v2),
-            scale2 * (sine * v2 + cosine * u2),
-        ),
+        xp, value, coordinates, (scale1 * nx, scale1 * ny, -scale2 * nx, -scale2 * ny)
     )
 
 
@@ -191,7 +196,7 @@ def rotation(
     radial = -xp.exp(log_df + log_angle + xp.log(sinc))
     log_z = xp.log(xp.where(z == 0, 1, xp.abs(z)))
     common = log_f + log_angle + log_z + math.log(2 * 180 / (25 * math.pi))
-    angular = xp.sign(z) * xp.cos(angle)
+    angular = xp.where(z > 0, 1, xp.where(z < 0, -1, z)) * xp.cos(angle)
     partials = []
     for a, b, r in ((a1, b1, r1), (a2, b2, r2)):
         u, v = a / r, b / r
@@ -209,6 +214,64 @@ def radial_difference(xp: Any, coordinates: tuple, radii: tuple, projected: Any)
     )
 
 
+def cartesian_distance(
+    xp: Any,
+    distance: Any,
+    components: tuple,
+    displacement: tuple,
+    smaller_chroma: Any,
+    scales: tuple,
+    scale_difference: Any,
+    rotation_term: Any = None,
+    *,
+    chromatic_balance: Any = None,
+) -> Any:
+    """Differentiate the chromatic chord directly in Lab coordinates.
+
+    If C and H are the weighted differences, the unweighted chord satisfies
+    dx**2 + dy**2 = (S_C*C)**2 + (S_H*H)**2. Substitution gives
+    D**2 = L**2 + (dx**2 + dy**2)/S_H**2 + B*C**2 + R_T*C*H,
+    where B = 1 - (S_C/S_H)**2. Factoring B keeps the small difference
+    between weights that round to the same value near neutral.
+    """
+    L, C, H = components
+    dx, dy = displacement
+    S_C, S_H = scales
+    D = xp.where(distance == 0, 1, distance)
+    x, y = dx / S_H, dy / S_H
+    nx, ny, nC = _ordered(xp, (x / D, y / D, C / D))
+    ratio = S_C / S_H
+    gap = scale_difference / S_H
+    d_C = gap * (1 + ratio) * nC
+    # Use S_H and its difference from S_C as independent variables.
+    # This also keeps the small scale derivative in Cartesian coordinates.
+    d_gap = ratio * nC * (C / S_H)
+    d_S_H = -(nx * x + ny * y) / S_H - gap * d_gap
+    operands = (L, dx, dy, S_H, scale_difference)
+    chromatic_partials = (nx / S_H, ny / S_H, d_S_H, d_gap)
+    if chromatic_balance is not None:
+        chromatic_partials = tuple(p / chromatic_balance for p in chromatic_partials)
+    partials = (L / D, *chromatic_partials)
+    if rotation_term is not None:
+        d_C = d_C + (rotation_term / 2) * (H / D)
+        operands += (H, rotation_term)
+        partials += ((rotation_term / 2) * nC, (nC / 2) * H)
+    # Subtracting nearly equal weights loses at least half the working digits
+    # here. Use the existing weighted-distance rule for larger separations.
+    similar_weights = (
+        xp.abs(scale_difference) <= math.sqrt(xp.finfo(distance.dtype).eps) * S_H
+    )
+    # When the chord reaches past the neutral axis from the smaller radius,
+    # angular derivatives of the scale factors can dominate. The polar rule
+    # retains their cancellation for such unbalanced pairs.
+    close = similar_weights & (xp.hypot(dx, dy) <= smaller_chroma)
+    # An extreme CMC weight can overflow an unused partial. Its zero adjoint
+    # would still propagate NaN, so disable those partials before backward.
+    partials = tuple(xp.where(close, p, 0) for p in (*partials, d_C))
+    cartesian = with_partials(xp, distance, (*operands, C), partials)
+    return xp.where(close, cartesian, distance)
+
+
 def _working_precision(xp: Any, value: Any) -> Any:
     if value.dtype == xp.float32 and (
         (is_torch_namespace(xp) and value.device.type != "mps")
@@ -219,6 +282,47 @@ def _working_precision(xp: Any, value: Any) -> Any:
     ):
         return xp_astype(value, xp.float64, xp=xp)
     return value
+
+
+def _diagnostic_inputs(xp: Any, a: Any, b: Any) -> tuple:
+    """Recover the hue direction at matching nonzero subnormal chromas."""
+    first, second = _working_precision(xp, a), _working_precision(xp, b)
+    info = xp.finfo(a.dtype)
+    word = getattr(xp, f"int{info.bits}")
+    mantissa_bits = 1 - math.frexp(float(info.eps))[1]
+    mantissa_mask = (1 << mantissa_bits) - 1
+    magnitude_mask = (1 << (info.bits - 1)) - 1
+
+    def significand(lab: Any) -> Any:
+        chroma = lab[..., 1:]
+        if is_torch_namespace(xp):
+            chroma = chroma.detach()
+        bits = chroma.view(word)
+        magnitude = bits & magnitude_mask
+        return xp.where(bits < 0, -magnitude, magnitude)
+
+    sig_a, sig_b = significand(a), significand(b)
+    # Floating comparisons can flush a stored subnormal to zero. The
+    # integer significands also preserve the direction of the smallest pair.
+    match = xp.all(
+        (xp.abs(sig_a) <= mantissa_mask) & (sig_a == sig_b),
+        axis=-1,
+    ) & xp.any(sig_a != 0, axis=-1)
+    # At equal hues the signed hue difference has a degree-zero gradient:
+    # its two chromatic slopes depend only on direction. Lift the common
+    # radius above underflow while keeping G and the hue weight at their
+    # neutral limits in the working precision. Each Lab perturbation is
+    # still independent and has its original units.
+    scale = math.sqrt(float(info.tiny)) / (1 << mantissa_bits)
+    proxy = xp_astype(sig_a, first.dtype, xp=xp) * scale
+
+    def lift(lab: Any) -> Any:
+        chroma = lab[..., 1:]
+        value = xp.where(match[..., None], proxy, chroma)
+        value = with_partials(xp, value, (chroma,), (xp.ones_like(chroma),))
+        return xp.concat((lab[..., :1] + xp.zeros_like(value[..., :1]), value), axis=-1)
+
+    return lift(first), lift(second)
 
 
 def _forward(
@@ -246,21 +350,24 @@ def _differentiable_values(
     distance_only: bool | None,
 ) -> tuple:
     first, second = _working_precision(xp, a), _working_precision(xp, b)
+
+    def diagnostics() -> tuple:
+        inputs = _diagnostic_inputs(xp, a, b)
+        return formula(xp, *inputs, *parameters, differentiate=True)
+
     if distance_only is None:
-        quantities = formula(xp, first, second, *parameters, differentiate=True)
+        quantities = diagnostics()
     else:
         # At a finite match the scalar Lab gradient is zero by convention. Use
         # constant inputs on that AD path: a tiny nonzero chroma can otherwise
         # multiply a zero adjoint by an overflowing inverse radius.
         match = xp.all((first == second) & xp.isfinite(first), axis=-1, keepdims=True)
-        a = xp.where(match, 0, first)
-        b = xp.where(match, 0, second)
-        quantities = formula(xp, a, b, *parameters, differentiate=True)[:1]
+        safe_a = xp.where(match, 0, first)
+        safe_b = xp.where(match, 0, second)
+        quantities = formula(xp, safe_a, safe_b, *parameters, differentiate=True)[:1]
         if not distance_only:
             # Each diagnostic has its own derivative at the original inputs.
-            quantities += formula(xp, first, second, *parameters, differentiate=True)[
-                1:
-            ]
+            quantities += diagnostics()[1:]
     # The marker has derivative one in each Lab coordinate. Its coefficient
     # makes the derivative undefined only where this quantity has a singularity.
     marker = xp.sum(first, axis=-1) + xp.sum(second, axis=-1)
@@ -345,11 +452,14 @@ def evaluate(
     if is_torch_namespace(xp):
         torch = importlib.import_module("torch")
         # Forward AD can be active even when neither input requires reverse AD.
-        if (
-            first.requires_grad
-            or second.requires_grad
-            or torch.autograd.forward_ad.unpack_dual(first).tangent is not None
-            or torch.autograd.forward_ad.unpack_dual(second).tangent is not None
+        operands = (first, second, *variable_parameters)
+        if any(
+            isinstance(operand, torch.Tensor)
+            and (
+                operand.requires_grad
+                or torch.autograd.forward_ad.unpack_dual(operand).tangent is not None
+            )
+            for operand in operands
         ):
             precise = _differentiable_values(
                 formula, xp, first, second, weights, distance_only=distance_only
