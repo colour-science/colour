@@ -701,8 +701,11 @@ def _terms_CIE2000(
     a_p_1, a_p_2 = factor * a_1, factor * a_2
     C_p_1, C_p_2 = length(a_p_1, b_1), length(a_p_2, b_2)
 
-    orientation = _directions(xp, a_1, b_1, a_2, b_2)
-    neutral_1, neutral_2, cross, dot, sine_sum = orientation
+    neutral_1, neutral_2, _, dot, sine_sum = _directions(xp, a_1, b_1, a_2, b_2)
+    # The sign selects the hue arc at its discontinuity. Dividing each
+    # vector by its largest component can round distinct directions onto the tie.
+    cross = _hue_cross_sign(xp, a_1, b_1, a_2, b_2)
+    orientation = neutral_1, neutral_2, cross, dot, sine_sum
     neutral, both = neutral_1 | neutral_2, neutral_1 & neutral_2
     r1, r2 = xp.where(neutral_1, 1, C_p_1), xp.where(neutral_2, 1, C_p_2)
     adjusted = a_p_1, b_1, a_p_2, b_2
@@ -798,6 +801,49 @@ def _lightness_weight_CIE2000(
     return S_L
 
 
+def _hue_cross_sign(
+    xp: typing.Any, a_1: typing.Any, b_1: typing.Any, a_2: typing.Any, b_2: typing.Any
+) -> typing.Any:
+    """Compare a1*b2 with b1*a2 even when their rounded products are equal."""
+    info = xp.finfo(a_1.dtype)
+    scale = 2 / float(info.eps)
+    word = xp.int64 if a_1.dtype == xp.float64 else xp.int32
+    max_exponent = math.frexp(float(info.max))[1] - 1
+
+    def parts(x: typing.Any) -> tuple:
+        # Use a power of two so scaling preserves every input bit. Allow for
+        # log2 rounding up at a binade boundary, including the largest float.
+        x = xp.where(xp.isfinite(x), x, 0)
+        exponent = xp.minimum(
+            xp.floor(xp.log2(xp.where(x == 0, 1, xp.abs(x)))), max_exponent
+        )
+        power = xp.exp2(exponent) if hasattr(xp, "exp2") else 2.0**exponent
+        mantissa = x / power
+        return mantissa, exponent, xp.astype(mantissa * scale, word)
+
+    def product(x: typing.Any, y: typing.Any) -> tuple:
+        mx, ex, ix = parts(x)
+        my, ey, iy = parts(y)
+        return mx * my, ex + ey, xp.multiply(ix, iy)
+
+    left, exponent_left, bits_left = product(a_1, b_2)
+    right, exponent_right, bits_right = product(b_1, a_2)
+    # Each nonzero mantissa has magnitude between 1 and 2, up to rounding
+    # of log2. A scale of eight suffices to compare widely separated products.
+    shift = xp.clip(exponent_left - exponent_right, -3, 3)
+    left_scale = 1 << xp.astype(xp.maximum(shift, 0), word)
+    right_scale = 1 << xp.astype(xp.maximum(-shift, 0), word)
+    left = left * xp.astype(left_scale, a_1.dtype)
+    right = right * xp.astype(right_scale, a_1.dtype)
+    # If the leading products tie, their exact difference fits in one word:
+    # each was rounded by at most half an ulp. Modular integer subtraction
+    # therefore recovers its sign, including zero for an exact 180-degree tie.
+    tail = xp.subtract(
+        xp.multiply(bits_left, left_scale), xp.multiply(bits_right, right_scale)
+    )
+    return xp.where(left == right, xp.sign(tail), xp.where(left > right, 1, -1))
+
+
 def _hue_angles_CIE2000(
     xp: typing.Any, coordinates: tuple, orientation: tuple, *, differentiate: bool
 ) -> tuple:
@@ -818,13 +864,17 @@ def _hue_angles_CIE2000(
     # The sign of sin(h2-h1) distinguishes the two sides even when
     # subtracting rounded angles gives exactly 180 degrees. A positive
     # scaling of the a-axis preserves this orientation and exact collinearity.
+    # At exactly 180 degrees CIEDE2000 keeps the signed difference and
+    # averages the two hue angles directly (Sharma et al., Eqs. 10 and 14).
+    # Subtracting two atan2 results can put an exact tie just above 180.
+    diff = xp.where(opposite, xp.sign(diff) * 180, diff)
     wrap = xp.where(
         (cross != 0) & (dot < 0), (cross > 0) != (diff > 0), xp.abs(diff) > 180
     )
     delta_h_p = xp.where(neutral, 0, xp.where(wrap, diff - xp.sign(diff) * 360, diff))
     # On a wrapped arc, sin(h1+h2) also distinguishes sums below and
     # above 360. The rotation term takes different values at 0 and 360.
-    below_turn = xp.where(~opposite & (sine_sum != 0), sine_sum < 0, total < 360)
+    below_turn = xp.where(sine_sum != 0, sine_sum < 0, total < 360)
     h_bar_p = xp.where(
         neutral,
         total,

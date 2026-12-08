@@ -791,44 +791,6 @@ class TestDelta_E_CIE2000:
         :cite:`Sharma2005b`
         """
 
-        # NOTE: The 14th test case is excluded as "Numpy" 1.24.0 introduced
-        # numerical differences between "Linux" and "macOS / Windows" with the
-        # "np.arctan2" definition :
-        #
-        #             |               Ubuntu |      macOS / Windows |
-        # C_1_ab      |    2.490000200803205 |    2.490000200803205 |
-        # C_2_ab      |    2.490000200803205 |    2.490000200803205 |
-        # C_bar_ab    |    2.490000200803205 |    2.490000200803205 |
-        # C_bar_ab_7  |  593.465770158617033 |  593.465770158617033 |
-        # G           |    0.499844088629080 |    0.499844088629080 |
-        # a_p_1       |   -0.001499844088629 |   -0.001499844088629 |
-        # a_p_2       |    0.001499844088629 |    0.001499844088629 |
-        # C_p_1       |    2.490000451713271 |    2.490000451713271 |
-        # C_p_2       |    2.490000451713271 |    2.490000451713271 |
-        # h_p_1       |   90.034511938077543 |   90.034511938077557 | <--
-        # h_p_2       |  270.034511938077571 |  270.034511938077571 |
-        # delta_L_p   |    0.000000000000000 |    0.000000000000000 |
-        # delta_C_p   |    0.000000000000000 |    0.000000000000000 |
-        # h_p_2_s_1   |  180.000000000000028 |  180.000000000000000 | <--
-        # C_p_1_m_2   |    6.200102249532291 |    6.200102249532291 |
-        # delta_h_p   | -179.999999999999972 |  180.000000000000000 | <--
-        # delta_H_p   |   -4.980000903426540 |    4.980000903426541 | <--
-        # L_bar_p     |   50.000000000000000 |   50.000000000000000 |
-        # C_bar_p     |    2.490000451713271 |    2.490000451713271 |
-        # a_h_p_1_s_2 |  180.000000000000028 |  180.000000000000000 | <--
-        # h_p_1_a_2   |  360.069023876155143 |  360.069023876155143 |
-        # h_bar_p     |    0.034511938077571 |  180.034511938077571 |
-        # T           |    1.319683185432364 |    0.977862082189372 | <--
-        # delta_theta |    0.000000000000000 |    0.000016235458767 | <--
-        # C_bar_p_7   |  593.466188771459770 |  593.466188771459770 |
-        # R_C         |    0.000623645703630 |    0.000623645703630 |
-        # L_bar_p_2   |    0.000000000000000 |    0.000000000000000 |
-        # S_L         |    1.000000000000000 |    1.000000000000000 |
-        # S_C         |    1.112050020327097 |    1.112050020327097 |
-        # S_H         |    1.049290175917675 |    1.036523155395472 | <--
-        # R_T         |   -0.000000000000000 |   -0.000000000353435 | <--
-        # d_E         |    4.746066453039259 |    4.804524508211768 | <--
-
         Lab_1 = xp_as_array(
             [
                 [50.0000, 2.6772, -79.7751],
@@ -844,7 +806,7 @@ class TestDelta_E_CIE2000:
                 [50.0000, 2.4900, -0.0010],
                 [50.0000, 2.4900, -0.0010],
                 [50.0000, -0.0010, 2.4900],
-                # [50.0000, -0.0010, 2.4900],
+                [50.0000, -0.0010, 2.4900],
                 [50.0000, -0.0010, 2.4900],
                 [50.0000, 2.5000, 0.0000],
                 [50.0000, 2.5000, 0.0000],
@@ -884,7 +846,7 @@ class TestDelta_E_CIE2000:
                 [50.0000, -2.4900, 0.0011],
                 [50.0000, -2.4900, 0.0012],
                 [50.0000, 0.0009, -2.4900],
-                # [50.0000, 0.0010, -2.4900],
+                [50.0000, 0.0010, -2.4900],
                 [50.0000, 0.0011, -2.4900],
                 [50.0000, 0.0000, -2.5000],
                 [73.0000, 25.0000, -18.0000],
@@ -924,7 +886,7 @@ class TestDelta_E_CIE2000:
                 7.2195,
                 7.2195,
                 4.8045,
-                # 4.8045,
+                4.8045,
                 4.7461,
                 4.3065,
                 27.1492,
@@ -1338,6 +1300,16 @@ class TestDelta_E_CIE2000:
             assert not bool(xp.all(xp.isfinite(gradients[0][0, 1:])))
             assert not bool(xp.all(xp.isfinite(gradients[1][1, 1:])))
 
+    def test_delta_E_CIE2000_opposite_hues(
+        self, xp: ModuleType, float_dtype: type
+    ) -> None:
+        """Use the 180-degree tie rule in both orders of each Lab pair."""
+        first = xp_as_array([[50, 7, 12], [50, 2, 34]], dtype=float_dtype, xp=xp)
+        second = xp_as_array([[55, -14, -24], [55, -4, -68]], dtype=float_dtype, xp=xp)
+        expected = [30.134551853680136, 55.392597755462194]
+        xp_assert_close(delta_E_CIE2000(first, second), expected, rtol=1e-6)
+        xp_assert_close(delta_E_CIE2000(second, first), expected, rtol=1e-6)
+
     def test_delta_E_CIE2000_near_opposite_hues(
         self, xp: ModuleType, float_dtype: type
     ) -> None:
@@ -1356,6 +1328,20 @@ class TestDelta_E_CIE2000:
         rotation = intermediate_attributes_CIE2000(first[2], second).R_T
         assert rotation is not None
         xp_assert_close(rotation, -3.29722856352078e-6, rtol=2e-5, atol=0)
+
+        # Normalizing (3, b) and its almost-opposite can erase one input ULP.
+        # The independently evaluated distances on the two sides differ.
+        b, expected = (
+            (19, [38.1353417547, 35.0159713074])
+            if float_dtype is np.float32
+            else (11, [26.1753480497, 25.5163983836])
+        )
+        neighbor = np.nextafter(float_dtype(-6), float_dtype(0))
+        first = xp_as_array([50, 3, b], dtype=float_dtype, xp=xp)
+        second = xp_as_array(
+            [[55, -6, -2 * b], [55, neighbor, -2 * b]], dtype=float_dtype, xp=xp
+        )
+        xp_assert_close(delta_E_CIE2000(first, second), expected, rtol=1e-6)
 
     def test_float32_delta_E_CIE2000(self, float64_bindings: Callable) -> None:
         """
