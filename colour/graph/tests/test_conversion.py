@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import typing
 
 import numpy as np
 import pytest
@@ -12,10 +13,14 @@ pytestmark = pytest.mark.skipif(
     reason="networkx 3.6 is incompatible with Python 3.14.1+",
 )
 
+if typing.TYPE_CHECKING:
+    from colour.hints import Callable
+
 from colour.characterisation import SDS_COLOURCHECKERS  # noqa: E402
 from colour.colorimetry import CCS_ILLUMINANTS, SDS_ILLUMINANTS  # noqa: E402
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS  # noqa: E402
 from colour.graph import convert, describe_conversion_path  # noqa: E402
+from colour.graph.conversion import CONVERSION_SPECIFICATIONS  # noqa: E402
 from colour.models import (  # noqa: E402
     COLOURSPACE_MODELS,
     RGB_COLOURSPACE_ACES2065_1,
@@ -23,6 +28,7 @@ from colour.models import (  # noqa: E402
 )
 from colour.utilities import (  # noqa: E402
     get_domain_range_scale_metadata,
+    is_networkx_installed,
     xp_assert_close,
 )
 
@@ -320,3 +326,29 @@ class TestConvert:
             LCHuv,
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
+
+    @pytest.mark.skipif(not is_networkx_installed(), reason="Requires NetworkX.")
+    def test_float32_convert(self, float64_bindings: Callable) -> None:
+        """
+        Test that :func:`colour.graph.convert` definition computes no float64
+        intermediates in a float32 session along every conversion from
+        *CIE XYZ*.
+        """
+
+        import networkx as nx  # noqa: PLC0415
+
+        graph = nx.DiGraph(
+            (specification.source, specification.target)
+            for specification in CONVERSION_SPECIFICATIONS
+        )
+
+        XYZ = [0.20654008, 0.12197225, 0.05136952]
+        leaking = [
+            node
+            for node in sorted(nx.descendants(graph, "cie xyz"))
+            if float64_bindings(
+                lambda XYZ, node=node: convert(XYZ, "CIE XYZ", node), XYZ
+            )
+        ]
+
+        assert leaking == []

@@ -7,7 +7,7 @@ from __future__ import annotations
 import typing
 
 if typing.TYPE_CHECKING:
-    from colour.hints import ModuleType
+    from colour.hints import Callable, ModuleType
 
 from itertools import product
 
@@ -201,6 +201,25 @@ matrix_chromatic_adaptation_vk20` definition nan support.
         cases = [-1.0, 0.0, 1.0, -np.inf, np.inf, np.nan]
         cases = np.array(list(set(product(cases, repeat=3))))
         matrix_chromatic_adaptation_vk20(cases, cases)
+
+    def test_float32_matrix_chromatic_adaptation_vk20(
+        self, float64_bindings: Callable
+    ) -> None:
+        """
+        Test that :func:`colour.adaptation.fairchild2020.\
+matrix_chromatic_adaptation_vk20`
+        definition computes no float64 intermediates in float32 sessions.
+        """
+
+        assert (
+            float64_bindings(
+                matrix_chromatic_adaptation_vk20,
+                [0.95, 1.00, 1.09],
+                [0.96, 1.00, 0.82],
+                [0.95, 1.00, 1.09],
+            )
+            == 0
+        )
 
 
 class TestChromaticAdaptationVonKries:
