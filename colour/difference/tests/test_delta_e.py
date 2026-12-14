@@ -28,6 +28,7 @@ from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.difference import _delta_e_derivatives as ad
 from colour.difference import _delta_e_evaluation as evaluation
 from colour.difference import (
+    delta_e,
     delta_E_CIE1976,
     delta_E_CIE1994,
     delta_E_CIE2000,
@@ -38,6 +39,7 @@ from colour.difference import (
 )
 from colour.difference.delta_e import intermediate_attributes_CIE2000
 from colour.utilities import (
+    array_namespace,
     as_ndarray,
     caching_enable,
     domain_range_scale,
@@ -99,8 +101,102 @@ def test_delta_E_torch_no_grad(xp: ModuleType, float_dtype: type) -> None:
             derivatives.assert_called_once()
 
 
-def test_delta_E_numpy_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_delta_E_forward_fallbacks(xp: ModuleType, float_dtype: type) -> None:
+    """Skip both fallbacks for ordinary pairs and retain them in a mixed batch."""
+    if xp.__name__ == "torch" and not hasattr(
+        getattr(xp, "compiler", None), "is_compiling"
+    ):
+        pytest.skip("This PyTorch version uses the transform-safe fallback.")
+    first = np.array([[30, 7, 12], [50, 7, 12], [60, 2, 4]], dtype=float_dtype)
+    second = np.array([[35, 3, 5], [55, -14, -24], [60, 2, 4]], dtype=float_dtype)
+    expected = delta_E_CIE1994(first, second, additional_data=True)
+    a, b = xp.asarray(first), xp.asarray(second)
+
+    with (
+        patch.object(
+            delta_e,
+            "_exact_hue_cross_sign",
+            wraps=delta_e._exact_hue_cross_sign,  # noqa: SLF001
+        ) as exact,
+        patch.object(
+            delta_e,
+            "_cartesian_LCH",
+            wraps=delta_e._cartesian_LCH,  # noqa: SLF001
+        ) as cartesian,
+    ):
+        delta_E_CIE1994(a[:1], b[:1])
+        exact.assert_not_called()
+        cartesian.assert_not_called()
+        actual = delta_E_CIE1994(a, b, additional_data=True)
+        exact.assert_called_once()
+        cartesian.assert_called_once()
+
+    for value, reference in zip(actual.values, expected.values, strict=True):
+        xp_assert_close(value, reference, rtol=8 * float(np.finfo(float_dtype).eps))
+
+
+def test_delta_E_hue_product_bits(xp: ModuleType, float_dtype: type) -> None:
+    """Compare exact products through zero, exponent limits and rounding ties."""
+    info = np.finfo(float_dtype)
+    tiny, largest = info.smallest_subnormal, info.max
+    step = np.nextafter(float_dtype(1), float_dtype(2))
+    # (1 + eps)**2 exceeds 1 + 2*eps even when their rounded values tie.
+    operands = np.array(
+        [
+            [tiny, 0, 0, 1],
+            [-tiny, 0, 0, 1],
+            [tiny, tiny, largest, largest],
+            [largest, largest, largest, -largest],
+            [step, 1, 2 * step - 1, step],
+        ],
+        dtype=float_dtype,
+    )
+
+    def cross_sign(
+        a: typing.Any, b: typing.Any, c: typing.Any, d: typing.Any
+    ) -> typing.Any:
+        return delta_e._exact_hue_cross_sign(array_namespace(a, b, c, d), a, b, c, d)  # noqa: SLF001
+
+    sign = (
+        pytest.importorskip("jax").jit(cross_sign)
+        if xp.__name__.startswith("jax")
+        else cross_sign
+    )
+    np.testing.assert_array_equal(
+        as_ndarray(sign(*map(xp.asarray, operands.T))), [1, -1, 0, -1, 1]
+    )
+
+
+def test_delta_E_sparse_fallbacks(xp: ModuleType, float_dtype: type) -> None:
+    """Preserve dense results for sparse chroma differences and rounded hue ties."""
+    first = np.tile(np.array([50, 7, 12], dtype=float_dtype), (512, 1))
+    second = np.tile(np.array([45, 3, 5], dtype=float_dtype), (512, 1))
+    second[1] = first[1]
+    second[-1] = np.nextafter(first[-1], second[-1])
+    spacing = float_dtype(1) + np.finfo(float_dtype).eps
+    first[250, 1:] = [spacing, 1]
+    second[250, 1:] = [2 * spacing - 1, spacing]
+    a, b = xp.asarray(first), xp.asarray(second)
+
+    for function in (delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC):
+        with (
+            patch.object(delta_e, "sparse_eager", return_value=False),
+            patch.object(delta_e, "can_inspect_batch", return_value=False),
+        ):
+            dense = function(a, b)
+        actual = function(a, b)
+        np.testing.assert_array_equal(
+            as_ndarray(actual), as_ndarray(dense), strict=True
+        )
+
+
+def test_delta_E_cpu_blocks(xp: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve broadcast order and exceptional pairs across block boundaries."""
+
+    if xp.__name__ == "torch" and xp.empty(()).device.type == "cpu":
+        monkeypatch.setattr(xp, "get_num_threads", lambda: 1)
+    elif xp.__name__ != "numpy":
+        pytest.skip("Requires eager NumPy or PyTorch CPU execution.")
 
     first = np.array([[30, 7, 12], [50, 0, 0], [60, 1, -3]], dtype=float)
     second = np.array(
@@ -108,7 +204,9 @@ def test_delta_E_numpy_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
         dtype=float,
     )[::-1]
     second[1, 1] = np.nextafter(second[1, 1], np.inf)
-    first, second = first[:, None, :], second[None, :, :]
+    if xp.__name__ == "torch":
+        second = second.copy()  # PyTorch does not accept negative NumPy strides.
+    first, second = xp.asarray(first)[:, None, :], xp.asarray(second)[None, :, :]
 
     for function in (
         partial(delta_E_CIE1994, additional_data=True),
@@ -118,13 +216,14 @@ def test_delta_E_numpy_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         expected = function(first, second).values
         with monkeypatch.context() as context:
-            context.setattr(evaluation, "_NUMPY_BLOCK_SIZE", 4)
+            context.setattr(evaluation, "_CPU_BLOCK_SIZE", 4)
             actual = function(first, second).values
             for value, reference in zip(actual, expected, strict=True):
+                reference_array = as_ndarray(reference)
                 np.testing.assert_allclose(
-                    value,
-                    reference,
-                    rtol=8 * float(np.finfo(reference.dtype).eps),
+                    as_ndarray(value),
+                    reference_array,
+                    rtol=8 * float(np.finfo(reference_array.dtype).eps),
                     atol=0,
                     strict=True,
                 )
