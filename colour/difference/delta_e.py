@@ -54,6 +54,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from operator import truediv
 
+import numpy as np
+
 if typing.TYPE_CHECKING:
     from colour.hints import (
         Domain1,
@@ -64,10 +66,12 @@ if typing.TYPE_CHECKING:
 
 from colour.algebra import euclidean_distance
 from colour.difference import _delta_e_derivatives as ad
+from colour.difference._delta_e_evaluation import evaluate
 from colour.utilities import (
     MixinDataclassArithmetic,
     array_namespace,
     as_float,
+    is_numpy_namespace,
     to_domain_100,
     tsplit,
     xp_as_array,
@@ -388,7 +392,7 @@ dH=np.float64(0.0015891...))
 
     # CIE94 uses the first colour as its reference for both chromatic weights.
     k_L, K_1, K_2 = (2, 0.048, 0.014) if textiles else (1, 0.045, 0.015)
-    values = ad.evaluate(
+    values = evaluate(
         _weighted_LCH,
         Lab_1,
         Lab_2,
@@ -466,7 +470,6 @@ def _weighted_LCH(
     orientation = _hue_cross_sign(xp, a_1, b_1, a_2, b_2)
     neutral = neutral_1 | neutral_2
     zero_hue = neutral | ((orientation == 0) & (dot > 0))
-    hue_boundary = hue_boundary & ~zero_hue
     delta_lightness = L_1 - L_2
     L = delta_lightness / S_L
     if balance is not None:
@@ -483,16 +486,16 @@ def _weighted_LCH(
             (xp.where(high, d_first, 1 / S_L), -1 / S_L, -L / lightness_weight),
         )
     delta_a, delta_b = a_1 - a_2, b_1 - b_2
-    distance, C, H = _cartesian_LCH(
-        xp,
+    operands = (
         (a_1, b_1, a_2, b_2),
         (C_1, C_2),
         (delta_a, delta_b),
         (L, S_C, S_H),
         (neutral_1, neutral_2, zero_hue, orientation),
-        balance,
-        differentiate=differentiate,
     )
+    if not differentiate:
+        return _forward_LCH(xp, first, second, operands)
+    distance, C, H = _cartesian_LCH(xp, *operands, balance=balance, differentiate=True)
     if scale_difference is not None:
         distance = ad.cartesian_distance(
             xp,
@@ -503,32 +506,6 @@ def _weighted_LCH(
             (S_C, S_H),
             scale_difference,
             chromatic_balance=balance,
-        )
-    if not differentiate:
-        # In the standard formula, delta_H^2 = delta_a^2 + delta_b^2 -
-        # delta_C^2. Keep its original rounding where the squares are safe.
-        limit = math.sqrt(float(xp.finfo(C_1.dtype).max) / 4)
-        scale = xp.maximum(
-            xp.abs(delta_a),
-            xp.maximum(xp.abs(delta_b), xp.maximum(S_H, xp.abs(C_1 - C_2))),
-        )
-        regular = (scale < limit) & ~_close_chroma(xp, first, second)
-        safe_a, safe_b, safe_delta_C = (
-            xp.where(regular, v, 0) for v in (delta_a, delta_b, C_1 - C_2)
-        )
-        safe_S_H = xp.where(regular, S_H, 1)
-        delta_H_squared = xp.where(
-            zero_hue, 0, xp.maximum(0, safe_a**2 + safe_b**2 - safe_delta_C**2)
-        )
-        dC = safe_delta_C / S_C
-        dL = xp.where(xp.abs(L) < limit, L, 0)
-        dE = xp.sqrt(dL**2 + dC**2 + delta_H_squared / safe_S_H**2)
-        distance = xp.where(
-            regular & (xp.abs(L) < limit) & xp.isfinite(dE), dE, distance
-        )
-        C, H = (
-            xp.where(regular, dC, C),
-            xp.where(regular, xp.sqrt(delta_H_squared) / safe_S_H, H),
         )
     if balance is not None:
         # The CMC chroma parameter occurs only in the weighted chroma
@@ -544,6 +521,7 @@ def _weighted_LCH(
         C = ad.with_partials(
             xp, C, (C, chroma_weight), (xp.ones_like(C), -C / chroma_weight)
         )
+    hue_boundary = hue_boundary & ~zero_hue
     undefined_distance = (
         (neutral_1 ^ neutral_2)
         | hue_boundary
@@ -555,6 +533,62 @@ def _weighted_LCH(
         (C, neutral),
         (H, zero_hue | hue_boundary),
     )
+
+
+def _forward_LCH(
+    xp: typing.Any, first: typing.Any, second: typing.Any, operands: tuple
+) -> tuple:
+    """Use the Cartesian chord only where the direct polar formula loses precision."""
+    _, (C_1, C_2), (delta_a, delta_b), (L, S_C, S_H), (_, _, zero_hue, _) = operands
+    delta_C = C_1 - C_2
+    limit = math.sqrt(float(xp.finfo(first.dtype).max) / 4)
+    scale = xp.maximum(
+        xp.abs(delta_a),
+        xp.maximum(xp.abs(delta_b), xp.maximum(S_H, xp.abs(delta_C))),
+    )
+    regular = (scale < limit) & ~_close_chroma(xp, first, second)
+    numpy = is_numpy_namespace(xp)
+    if numpy and not np.any(regular):
+        dE, dC, dH = _cartesian_LCH(xp, *operands, balance=None, differentiate=False)
+        return (dE, None), (L, None), (dC, None), (dH, None)
+    safe_a, safe_b, safe_delta_C = (
+        xp.where(regular, v, 0) for v in (delta_a, delta_b, delta_C)
+    )
+    safe_S_H = xp.where(regular, S_H, 1)
+    delta_H_squared = xp.where(
+        zero_hue, 0, xp.maximum(0, safe_a**2 + safe_b**2 - safe_delta_C**2)
+    )
+    dC = safe_delta_C / S_C
+    dL = xp.where(xp.abs(L) < limit, L, 0)
+    dE = xp.sqrt(dL**2 + dC**2 + delta_H_squared / safe_S_H**2)
+    direct = regular & (xp.abs(L) < limit) & xp.isfinite(dE)
+    dH = xp.sqrt(delta_H_squared) / safe_S_H
+    if numpy and np.all(direct):
+        return (dE, None), (L, None), (dC, None), (dH, None)
+
+    sparse = numpy and dE.shape == dC.shape == dH.shape
+    if sparse:
+        # Gather exceptional pairs on the CPU. Traced arrays and CMC weights
+        # with independent broadcast dimensions use element-wise selection.
+        fallback = ~direct
+        operands = tuple(
+            tuple(np.broadcast_to(v, fallback.shape)[fallback] for v in group)
+            for group in operands
+        )
+    stable, stable_C, stable_H = _cartesian_LCH(
+        xp, *operands, balance=None, differentiate=False
+    )
+    if sparse:
+        dE, dC, dH = np.asarray(dE), np.asarray(dC), np.asarray(dH)
+        dE[fallback] = stable
+        # A large lightness alone can require the stable distance.
+        chromatic = ~np.broadcast_to(regular, fallback.shape)
+        dC[chromatic] = stable_C[chromatic[fallback]]
+        dH[chromatic] = stable_H[chromatic[fallback]]
+    else:
+        dE = xp.where(direct, dE, stable)
+        dC, dH = xp.where(regular, dC, stable_C), xp.where(regular, dH, stable_H)
+    return (dE, None), (L, None), (dC, None), (dH, None)
 
 
 def _cartesian_LCH(
@@ -671,6 +705,20 @@ def _close_chroma(xp: typing.Any, first: typing.Any, second: typing.Any) -> typi
     when their separation is of order sqrt(machine epsilon) times that
     magnitude. A unit floor also covers pairs close to the neutral axis.
     """
+    if is_numpy_namespace(xp):
+        # Two component-wise maxima avoid a strided reduction per pixel.
+        a1, b1 = first[..., 1], first[..., 2]
+        a2, b2 = second[..., 1], second[..., 2]
+        scale = np.maximum(
+            1,
+            np.maximum(
+                np.maximum(np.abs(a1), np.abs(b1)), np.maximum(np.abs(a2), np.abs(b2))
+            ),
+        )
+        return (
+            np.maximum(np.abs(a1 - a2), np.abs(b1 - b2))
+            <= math.sqrt(np.finfo(first.dtype).eps) * scale
+        )
     a, b = first[..., 1:], second[..., 1:]
     scale = xp.maximum(
         1, xp.maximum(xp.max(xp.abs(a), axis=-1), xp.max(xp.abs(b), axis=-1))
@@ -760,7 +808,7 @@ delta_L_p=np.float64(1.6672370...), delta_C_p=np.float64(2.1661609...), \
 delta_H_p=np.float64(0.0105030...), R_T=np.float64(-3...))
     """
 
-    values = ad.evaluate(_CIE2000_intermediates, Lab_1, Lab_2)
+    values = evaluate(_CIE2000_intermediates, Lab_1, Lab_2)
     return Attributes_Specification_CIE2000(*values)
 
 
@@ -846,9 +894,11 @@ def _terms_CIE2000(
     delta_theta = 30 * xp.exp(-(((h_bar_p - 275) / 25) ** 2))
     R_C = 2 * _chroma_root(xp, C_bar_p, differentiate)
     R_T = -xp.sin((2 * delta_theta) * (math.pi / 180)) * R_C
-    if differentiate:
-        R_T = ad.rotation(xp, adjusted, (r1, r2), h_bar_p, R_T)
-        R_T = xp.where(both, 0, R_T)
+    if not differentiate:
+        values = S_L, S_C, S_H, delta_L_p, delta_C_p, delta_H_p, R_T
+        return tuple((v, None) for v in values), None, ()
+    R_T = ad.rotation(xp, adjusted, (r1, r2), h_bar_p, R_T)
+    R_T = xp.where(both, 0, R_T)
 
     # The mean hue wraps at red and the shortest arc changes at opposite hues.
     red_wrap = (a_1 > 0) & (a_2 > 0) & (sine_sum == 0)
@@ -873,9 +923,10 @@ def _terms_CIE2000(
     )
     # Preserve the difference of the weights even if both round to one.
     cartesian = (
-        (delta_a, delta_b, xp.minimum(C_p_1, C_p_2), C_bar_p * (0.015 * T - 0.045))
-        if differentiate
-        else ()
+        delta_a,
+        delta_b,
+        xp.minimum(C_p_1, C_p_2),
+        C_bar_p * (0.015 * T - 0.045),
     )
     return attributes, undefined_distance, cartesian
 
@@ -908,6 +959,29 @@ def _hue_cross_sign(
     xp: typing.Any, a_1: typing.Any, b_1: typing.Any, a_2: typing.Any, b_2: typing.Any
 ) -> typing.Any:
     """Compare a1*b2 with b1*a2 even when their rounded products are equal."""
+    if is_numpy_namespace(xp):
+        # Rounded multiplication preserves order. Only ties require the
+        # significand comparison, including ties at zero and infinity.
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            left, right = a_1 * b_2, b_1 * a_2
+        sign = np.where(left > right, np.int8(1), np.int8(-1))
+        tied = (left == right) | ~np.isfinite(left) | ~np.isfinite(right)
+        if np.any(tied):
+            sign[tied] = 0
+            unresolved = tied & ~((a_1 == a_2) & (b_1 == b_2))
+            if np.any(unresolved):
+                args = np.broadcast_arrays(a_1, b_1, a_2, b_2)
+                sign[unresolved] = _exact_hue_cross_sign(
+                    xp, *(v[unresolved] for v in args)
+                )
+        return sign
+    return _exact_hue_cross_sign(xp, a_1, b_1, a_2, b_2)
+
+
+def _exact_hue_cross_sign(
+    xp: typing.Any, a_1: typing.Any, b_1: typing.Any, a_2: typing.Any, b_2: typing.Any
+) -> typing.Any:
+    """Compare the products by exponent, leading mantissa and rounding tail."""
     info = xp.finfo(a_1.dtype)
     scale = 2 / float(info.eps)
     word = xp.int64 if a_1.dtype == xp.float64 else xp.int32
@@ -999,6 +1073,8 @@ def _chroma_root(xp: typing.Any, chroma: typing.Any, differentiate: bool) -> typ
     safe = xp.where(large, 0, chroma)
     power = safe**7
     ratio = power / (power + 25.0**7)
+    if is_numpy_namespace(xp) and not np.any(large | ((ratio == 0) & (safe != 0))):
+        return xp.sqrt(ratio)
     return xp.where(
         large,
         1,
@@ -1028,6 +1104,20 @@ def _signed_hue(
     delta_a, delta_b = displacement
     half = (delta_h_p / 2) * (math.pi / 180)
     product_root = xp.sqrt(r1) * xp.sqrt(r2)
+    if not differentiate:
+        # Keep the normal product's rounding. Split the roots if that
+        # product is subnormal or either radius could overflow it.
+        bound = math.sqrt(float(xp.finfo(r1.dtype).max))
+        large = (r1 >= bound) | (r2 >= bound)
+        product = xp.where(large, 0, r1) * xp.where(large, 0, r2)
+        product_root = xp.where(
+            (product >= float(xp.finfo(r1.dtype).tiny)) & ~large,
+            xp.sqrt(product),
+            product_root,
+        )
+        polar_hue = 2 * product_root * xp.sin(half)
+        if is_numpy_namespace(xp) and not np.any(near_parallel):
+            return polar_hue
     x1, y1, x2, y2 = a_p_1 / r1, b_1 / r1, a_p_2 / r2, b_2 / r2
     # For nearly identical vectors, cross(x1, x2-x1) retains the angular
     # difference lost by subtracting two rounded polar angles.
@@ -1060,17 +1150,7 @@ def _signed_hue(
             signed=True,
         )
     else:
-        # Preserve the normal product's rounding. Split the roots if the
-        # product is subnormal or either radius could overflow that product.
-        bound = math.sqrt(float(xp.finfo(r1.dtype).max))
-        large = (r1 >= bound) | (r2 >= bound)
-        product = xp.where(large, 0, r1) * xp.where(large, 0, r2)
-        product_root = xp.where(
-            (product >= float(xp.finfo(r1.dtype).tiny)) & ~large,
-            xp.sqrt(product),
-            product_root,
-        )
-        delta_H_p = xp.where(near_parallel, chord_hue, 2 * product_root * xp.sin(half))
+        delta_H_p = xp.where(near_parallel, chord_hue, polar_hue)
     return delta_H_p
 
 
@@ -1250,7 +1330,7 @@ dH=np.float64(0.0022239...))
     """
 
     k_L = 2 if textiles else 1
-    values = ad.evaluate(_CIE2000, Lab_1, Lab_2, k_L, distance_only=not additional_data)
+    values = evaluate(_CIE2000, Lab_1, Lab_2, k_L, distance_only=not additional_data)
     return DeltaE_Specification_CIE2000(*values) if additional_data else values[0]
 
 
@@ -1288,6 +1368,8 @@ def _CIE2000(
     safe_dL, safe_dC, safe_dH = (xp.where(large, 0, v) for v in (dL, dC, dH))
     dE_squared = safe_dL**2 + safe_dC**2 + safe_dH**2 + R_T * safe_dC * safe_dH
     fallback = large | (dE_squared < float(xp.finfo(dL.dtype).tiny))
+    if not differentiate and is_numpy_namespace(xp) and not np.any(fallback):
+        return tuple((v, None) for v in (xp.sqrt(dE_squared), dL, dC, dH))
     direct = xp.sqrt(xp.where(fallback, 1, dE_squared))
     scaled = length(length(dL, dC + R_T * dH / 2), dH * xp.sqrt(1 - R_T**2 / 4))
     distance = xp.where(fallback, scaled, direct)
@@ -1442,7 +1524,7 @@ dL=np.float64(-0.7743459...), dC=np.float64(-0.4580766...), \
 dH=np.float64(0.0037676...))
     """
 
-    values = ad.evaluate(
+    values = evaluate(
         _weighted_LCH,
         Lab_1,
         Lab_2,

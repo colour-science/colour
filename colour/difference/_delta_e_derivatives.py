@@ -11,12 +11,8 @@ from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from colour.utilities import (
-    array_namespace,
-    as_float,
     is_jax_namespace,
     is_torch_namespace,
-    to_domain_100,
-    xp_as_float_arrays,
     xp_astype,
 )
 
@@ -325,7 +321,7 @@ def _diagnostic_inputs(xp: Any, a: Any, b: Any) -> tuple:
     return lift(first), lift(second)
 
 
-def _forward(
+def differentiable_values(
     formula: Callable,
     xp: Any,
     a: Any,
@@ -334,21 +330,7 @@ def _forward(
     *,
     distance_only: bool | None,
 ) -> tuple:
-    quantities = formula(xp, a, b, *parameters, differentiate=False)
-    if distance_only:
-        quantities = quantities[:1]
-    return tuple(value for value, _ in quantities)
-
-
-def _differentiable_values(
-    formula: Callable,
-    xp: Any,
-    a: Any,
-    b: Any,
-    parameters: tuple,
-    *,
-    distance_only: bool | None,
-) -> tuple:
+    """Evaluate the per-quantity first-order rules for a Lab formula."""
     first, second = _working_precision(xp, a), _working_precision(xp, b)
 
     def diagnostics() -> tuple:
@@ -380,92 +362,3 @@ def _differentiable_values(
         )
         for value, undefined in quantities
     )
-
-
-@cache
-def _jax_metric(
-    formula: Callable, parameters: tuple, distance_only: bool | None
-) -> Callable:
-    jax = importlib.import_module("jax")
-    xp = importlib.import_module("jax.numpy")
-
-    @jax.custom_jvp
-    def distance(a: Any, b: Any, *variable_parameters: Any) -> tuple:
-        return _forward(
-            formula,
-            xp,
-            a,
-            b,
-            parameters + variable_parameters,
-            distance_only=distance_only,
-        )
-
-    @distance.defjvp
-    def jvp(primals: tuple, tangents: tuple) -> tuple:
-        values = distance(*primals)
-
-        def smooth(a: Any, b: Any, *variable_parameters: Any) -> tuple:
-            return _differentiable_values(
-                formula,
-                xp,
-                a,
-                b,
-                parameters + variable_parameters,
-                distance_only=distance_only,
-            )
-
-        _, slopes = jax.jvp(smooth, primals, tangents)
-        return values, tuple(
-            s.astype(v.dtype) for s, v in zip(slopes, values, strict=True)
-        )
-
-    return distance
-
-
-def evaluate(
-    formula: Callable,
-    first: Any,
-    second: Any,
-    *parameters: Any,
-    variable_parameters: tuple = (),
-    distance_only: bool | None = None,
-) -> tuple:
-    """Evaluate a Lab formula and use its per-quantity first-order rules during AD.
-
-    The formula returns (value, undefined) pairs. Fixed parameters describe
-    a choice of standard weights. Variable parameters are operands so their
-    derivatives remain available to JAX transformations. Set distance_only to
-    True for a scalar distance or False to include its diagnostics. Leave it
-    unset for a formula that returns only intermediates.
-    """
-    first, second = xp_as_float_arrays(to_domain_100(first), to_domain_100(second))
-    if first.shape[-1:] != (3,) or second.shape[-1:] != (3,):
-        message = "Lab inputs must have three coordinates on the last axis."
-        raise ValueError(message)
-    xp = array_namespace(first, second)
-    if is_jax_namespace(xp):
-        return _jax_metric(formula, parameters, distance_only)(
-            first, second, *variable_parameters
-        )
-    weights = parameters + variable_parameters
-    values = _forward(formula, xp, first, second, weights, distance_only=distance_only)
-    if is_torch_namespace(xp):
-        torch = importlib.import_module("torch")
-        # Forward AD can be active even when neither input requires reverse AD.
-        operands = (first, second, *variable_parameters)
-        if any(
-            isinstance(operand, torch.Tensor)
-            and (
-                operand.requires_grad
-                or torch.autograd.forward_ad.unpack_dual(operand).tangent is not None
-            )
-            for operand in operands
-        ):
-            precise = _differentiable_values(
-                formula, xp, first, second, weights, distance_only=distance_only
-            )
-            return tuple(
-                with_partials(xp, v, (p,), (xp.ones_like(p),))
-                for v, p in zip(values, precise, strict=True)
-            )
-    return tuple(as_float(v) if v.ndim == 0 else v for v in values)

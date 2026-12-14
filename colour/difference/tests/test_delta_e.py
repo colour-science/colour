@@ -16,13 +16,17 @@ import typing
 if typing.TYPE_CHECKING:
     from colour.hints import Callable, ModuleType
 
+from functools import partial
 from itertools import product
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from colour.algebra import euclidean_distance
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
+from colour.difference import _delta_e_derivatives as ad
+from colour.difference import _delta_e_evaluation as evaluation
 from colour.difference import (
     delta_E_CIE1976,
     delta_E_CIE1994,
@@ -59,6 +63,71 @@ __all__ = [
     "TestDelta_E_HyAB",
     "TestDelta_E_HyCH",
 ]
+
+
+def test_delta_E_torch_no_grad(xp: ModuleType, float_dtype: type) -> None:
+    """Skip derivative evaluation during inference and preserve forward tangents."""
+
+    if xp.__name__ != "torch":
+        pytest.skip("Requires PyTorch gradient modes.")
+
+    # CMC weights reach the evaluator directly, so a trainable weight keeps
+    # requires_grad=True even when Lab inputs are copied inside no_grad.
+    lightness = xp.tensor(
+        2.0, dtype=getattr(xp, float_dtype.__name__), requires_grad=True
+    )
+    first, second = lightness.new_tensor([10, 7, 12]), lightness.new_tensor([0, 7, 12])
+    expected = 10 / (2 * 0.511)
+    forward_ad = xp.autograd.forward_ad
+
+    with (
+        xp.no_grad(),
+        patch.object(
+            ad,
+            "differentiable_values",
+            wraps=ad.differentiable_values,
+        ) as derivatives,
+    ):
+        xp_assert_close(delta_E_CMC(first, second, l=lightness), expected)
+        derivatives.assert_not_called()
+
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(lightness, xp.ones_like(lightness))
+            value, tangent = forward_ad.unpack_dual(delta_E_CMC(first, second, l=dual))
+            xp_assert_close(value, expected)
+            xp_assert_close(tangent, -expected / 2)
+            derivatives.assert_called_once()
+
+
+def test_delta_E_numpy_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve broadcast order and exceptional pairs across block boundaries."""
+
+    first = np.array([[30, 7, 12], [50, 0, 0], [60, 1, -3]], dtype=float)
+    second = np.array(
+        [[30, 7, 12], [50, 0, 0], [55, -14, -24], [60, 1, -3], [40, 4, 9]],
+        dtype=float,
+    )[::-1]
+    second[1, 1] = np.nextafter(second[1, 1], np.inf)
+    first, second = first[:, None, :], second[None, :, :]
+
+    for function in (
+        partial(delta_E_CIE1994, additional_data=True),
+        partial(delta_E_CIE2000, additional_data=True),
+        partial(delta_E_CMC, additional_data=True, l=1.3, c=0.7),
+        intermediate_attributes_CIE2000,
+    ):
+        expected = function(first, second).values
+        with monkeypatch.context() as context:
+            context.setattr(evaluation, "_NUMPY_BLOCK_SIZE", 4)
+            actual = function(first, second).values
+            for value, reference in zip(actual, expected, strict=True):
+                np.testing.assert_allclose(
+                    value,
+                    reference,
+                    rtol=8 * float(np.finfo(reference.dtype).eps),
+                    atol=0,
+                    strict=True,
+                )
 
 
 class TestDelta_E_CIE1976:
