@@ -49,7 +49,7 @@ from colour.colorimetry import (
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 
 if typing.TYPE_CHECKING:
-    from colour.hints import NDArrayFloat, ModuleType
+    from colour.hints import ModuleType, NDArrayFloat
 
 from colour.utilities import (
     array_namespace,
@@ -904,13 +904,12 @@ tristimulus_weighting_factors_ASTME2022` definition raised exception.
 
         for interval in (5, 10, 20):
             _W, gradients, _inputs = autodiff(
-                lambda observer,
-                source,
-                *,
-                interval=interval: tristimulus_weighting_factors_ASTME2022(
-                    MultiSpectralDistributions(observer, wavelengths),
-                    SpectralDistribution(source, wavelengths),
-                    SpectralShape(400, 500, interval),
+                lambda observer, source, *, interval=interval: (
+                    tristimulus_weighting_factors_ASTME2022(
+                        MultiSpectralDistributions(observer, wavelengths),
+                        SpectralDistribution(source, wavelengths),
+                        SpectralShape(400, 500, interval),
+                    )
                 ),
                 cmfs_values,
                 illuminant_values,
