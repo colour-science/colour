@@ -867,13 +867,13 @@ def describe_environment(
         namespace = __import__(package)
 
         if package in mapping:
-            import pkg_resources  # noqa: PLC0415
+            from importlib.metadata import (  # noqa: PLC0415
+                PackageNotFoundError,
+                version,
+            )
 
-            distributions = list(pkg_resources.working_set)
-
-            for distribution in distributions:
-                if distribution.project_name == mapping[package]:
-                    return distribution.version
+            with suppress(PackageNotFoundError):
+                return version(mapping[package])
 
         return namespace.__version__
 
