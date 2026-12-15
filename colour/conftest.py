@@ -8,6 +8,9 @@ Configure *pytest* with array backend fixtures for *Array API* testing.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import gc
+import math
 import os
 import sys
 import typing
@@ -23,7 +26,9 @@ from colour.constants import (
     DTYPE_FLOAT_DEFAULT,
     TOLERANCE_ABSOLUTE_TESTS,
 )
+from colour.continuous import MultiSignals, Signal
 from colour.utilities import (
+    LazyCanonicalMapping,
     array_api_enable,
     as_ndarray,
     set_default_complex_dtype,
@@ -40,6 +45,8 @@ __status__ = "Production"
 
 __all__ = [
     "autodiff",
+    "float32",
+    "float64_bindings",
     "xp",
 ]
 
@@ -446,3 +453,90 @@ def autodiff(xp: ModuleType) -> typing.Callable:
         return result, gradients, variables
 
     return evaluate
+
+
+@pytest.fixture
+def float32() -> Generator[None, None, None]:
+    """
+    Set :attr:`colour.constants.DTYPE_FLOAT_DEFAULT` to float32.
+
+    Datasets loaded and signal interpolators built during the test hold float32
+    values. They are discarded on teardown so that later tests rebuild them in
+    float64.
+    """
+
+    def instances(*types: type) -> list:
+        return [a for a in gc.get_objects() if issubclass(type(a), types)]
+
+    datasets = [(a, dict(a.data)) for a in instances(LazyCanonicalMapping)]
+
+    set_default_float_dtype(np.float32)
+    try:
+        yield
+    finally:
+        set_default_float_dtype(np.float64)
+
+        for mapping, data in datasets:
+            mapping.data.clear()
+            mapping.data.update(data)
+
+        for signal in instances(Signal, MultiSignals):
+            signal._function = None  # noqa: SLF001
+
+
+@pytest.fixture
+def float64_bindings(float32: None) -> typing.Callable:  # noqa: ARG001
+    """
+    Return a helper counting the float64 bindings a function computes on
+    float32 *JAX* inputs in a float32 session.
+
+    The function is traced and the float64 bindings of its *jaxpr* are counted.
+    Functions that cannot be traced, e.g. host-bound *SciPy* paths, are
+    evaluated and their float64 outputs counted.
+    """
+
+    jax = pytest.importorskip("jax")
+    jaxprs_in_params = pytest.importorskip("jax.extend.core").jaxprs_in_params
+
+    def arrays(result: typing.Any) -> typing.Any:
+        if dataclasses.is_dataclass(result) and not isinstance(result, type):
+            return [value for value in dataclasses.astuple(result) if value is not None]
+
+        return result
+
+    def count_jaxpr(jaxpr: typing.Any) -> int:
+        total = 0
+        for equation in jaxpr.eqns:
+            for sub_jaxpr in jaxprs_in_params(equation.params):
+                total += count_jaxpr(sub_jaxpr)
+            # Size-0 arrays, e.g. the namespace probe of *array-api-compat*,
+            # carry no computation.
+            total += sum(
+                str(getattr(variable.aval, "dtype", "")) == "float64"
+                and math.prod(variable.aval.shape) > 0
+                for variable in equation.outvars
+            )
+        return total
+
+    def count(function: typing.Callable, *inputs: typing.Any) -> int:
+        """Count the float64 bindings of ``function(*inputs)``."""
+
+        def evaluate() -> typing.Any:
+            return arrays(
+                function(
+                    *(
+                        jax.numpy.asarray(np.asarray(a, dtype=np.float32))
+                        for a in inputs
+                    )
+                )
+            )
+
+        with array_api_enable(True):
+            try:
+                return count_jaxpr(jax.make_jaxpr(evaluate)().jaxpr)
+            except Exception:  # noqa: BLE001
+                outputs = jax.tree_util.tree_leaves(evaluate())
+
+        return sum(str(getattr(output, "dtype", "")) == "float64" for output in outputs)
+
+    return count
