@@ -185,6 +185,7 @@ def _jax_metric(
                 b,
                 parameters + variable_parameters,
                 distance_only=distance_only,
+                all_eager=all_eager,
             )
 
         _, slopes = jax.jvp(smooth, primals, tangents)
@@ -223,7 +224,6 @@ def evaluate(
     weights = parameters + variable_parameters
     use_blocks = is_numpy_namespace(xp)
     workers = 1
-    differentiate = False
     if is_torch_namespace(xp):
         torch = importlib.import_module("torch")
         # no_grad disables reverse AD but still propagates forward tangents.
@@ -237,9 +237,28 @@ def evaluate(
             )
             for operand in operands
         )
+        if differentiate:
+            # The derivative rules below supply the gradient of every returned
+            # value. Recording the value-only calculation retains a second graph.
+            with torch.no_grad():
+                values = _forward(
+                    formula, xp, first, second, weights, distance_only=distance_only
+                )
+            precise = ad.differentiable_values(
+                formula,
+                xp,
+                first,
+                second,
+                weights,
+                distance_only=distance_only,
+                all_eager=all_eager,
+            )
+            return tuple(
+                ad.with_partials(xp, v, (p,), (xp.ones_like(p),))
+                for v, p in zip(values, precise, strict=True)
+            )
         use_blocks = (
-            not differentiate
-            and first.device.type == "cpu"
+            first.device.type == "cpu"
             and max(first.ndim, second.ndim) > 1
             and _torch_can_read_scalar(first)
         )
@@ -250,12 +269,4 @@ def evaluate(
     if use_blocks and all(np.ndim(v) == 0 for v in variable_parameters):
         forward = partial(_cpu_forward_blocks, block_size=workers * _CPU_BLOCK_SIZE)
     values = forward(formula, xp, first, second, weights, distance_only=distance_only)
-    if differentiate:
-        precise = ad.differentiable_values(
-            formula, xp, first, second, weights, distance_only=distance_only
-        )
-        return tuple(
-            ad.with_partials(xp, v, (p,), (xp.ones_like(p),))
-            for v, p in zip(values, precise, strict=True)
-        )
     return tuple(as_float(v) if v.ndim == 0 else v for v in values)

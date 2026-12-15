@@ -101,6 +101,29 @@ def test_delta_E_torch_no_grad(xp: ModuleType, float_dtype: type) -> None:
             derivatives.assert_called_once()
 
 
+def test_delta_E_value_only_graph(xp: ModuleType, float_dtype: type) -> None:
+    """Only the gradient calculation should record a reverse-mode graph."""
+    if xp.__name__ != "torch":
+        pytest.skip("Requires PyTorch reverse-mode gradients.")
+
+    first = xp.tensor(
+        [50, 20, -10], dtype=getattr(xp, float_dtype.__name__), requires_grad=True
+    )
+    second = first.new_tensor([53, 12, 4], requires_grad=True)
+    forward = evaluation._forward  # noqa: SLF001
+
+    def check_forward(*args: typing.Any, **kwargs: typing.Any) -> tuple:
+        values = forward(*args, **kwargs)
+        assert all(value.grad_fn is None for value in values)
+        return values
+
+    with patch.object(evaluation, "_forward", side_effect=check_forward) as call:
+        value = delta_E_CIE2000(first, second)
+    call.assert_called_once()
+    for gradient in xp.autograd.grad(value, (first, second)):
+        assert xp.all(xp.isfinite(gradient)) and xp.any(gradient != 0)
+
+
 def test_delta_E_forward_fallbacks(xp: ModuleType, float_dtype: type) -> None:
     """Skip both fallbacks for ordinary pairs and retain them in a mixed batch."""
     if xp.__name__ == "torch" and not hasattr(

@@ -20,8 +20,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-def _ordered(xp: Any, values: Any) -> Any:
-    """Keep XLA from reassociating scaled ratios into underflowing products."""
+def ordered(xp: Any, values: Any) -> Any:
+    """Keep XLA from recomputing shared terms or reassociating scaled ratios."""
     if is_jax_namespace(xp):
         return importlib.import_module("jax").lax.optimization_barrier(values)
     return values
@@ -90,7 +90,7 @@ def with_partials(xp: Any, value: Any, operands: tuple, partials: tuple) -> Any:
     if is_jax_namespace(xp):
         jax = importlib.import_module("jax")
         return _jax_partials()(
-            jax.lax.stop_gradient(value), operands, _ordered(xp, partials)
+            jax.lax.stop_gradient(value), operands, ordered(xp, partials)
         )
     if is_torch_namespace(xp):
         return _torch_partials()(value.detach(), *operands, *partials)
@@ -100,7 +100,7 @@ def with_partials(xp: Any, value: Any, operands: tuple, partials: tuple) -> Any:
 def quotient(xp: Any, x: Any, y: Any) -> Any:
     """Differentiate the denominator without first forming its square."""
     value = x / y
-    return with_partials(xp, value, (x, y), (1 / y, -_ordered(xp, value) / y))
+    return with_partials(xp, value, (x, y), (1 / y, -ordered(xp, value) / y))
 
 
 def radius(xp: Any, x: Any, y: Any) -> Any:
@@ -110,12 +110,12 @@ def radius(xp: Any, x: Any, y: Any) -> Any:
     return with_partials(xp, value, (x, y), (x / safe, y / safe))
 
 
-def hue_degrees(xp: Any, a: Any, b: Any) -> Any:
+def hue_degrees(xp: Any, a: Any, b: Any, radius: Any) -> Any:
     """Evaluate polar hue with an inverse radius in the Cartesian partials."""
     zero = (a == 0) & (b == 0)
     x = xp.where(zero, 1, a)
-    r = xp.hypot(x, b)
-    u, v = _ordered(xp, (x / r, b / r))
+    r = xp.where(zero, 1, radius)
+    u, v = ordered(xp, (x / r, b / r))
     angle = with_partials(xp, xp.atan2(b, x), (x, b), (-v / r, u / r))
     return xp.where(zero, 0, angle * (180 / math.pi) % 360)
 
@@ -126,14 +126,14 @@ def root_logs(xp: Any, chroma: Any) -> tuple:
     t = safe / 25
     small = t <= 1
     ts, tl = xp.where(small, t, 1), xp.where(small, 1, t)
-    ls, ll = xp.log(ts), xp.log(tl)
-    ds, dl = xp.log1p(ts**7), xp.log1p(tl**-7)
+    log_t = xp.log(t)
+    log_denominator = xp.log1p(xp.where(small, ts**7, tl**-7))
     return (
-        xp.where(small, 3.5 * ls - 0.5 * ds, -0.5 * dl),
+        xp.where(small, 3.5 * log_t - 0.5 * log_denominator, -0.5 * log_denominator),
         xp.where(
             small,
-            math.log(3.5 / 25) + 2.5 * ls - 1.5 * ds,
-            math.log(3.5) - xp.log(safe) - 7 * ll - 1.5 * dl,
+            math.log(3.5 / 25) + 2.5 * log_t - 1.5 * log_denominator,
+            math.log(3.5) - xp.log(safe) - 7 * log_t - 1.5 * log_denominator,
         ),
     )
 
@@ -149,16 +149,15 @@ def chroma_root(xp: Any, chroma: Any) -> Any:
 def hue_difference(
     xp: Any,
     coordinates: tuple,
-    radii: tuple,
+    unit_vectors: tuple,
+    roots: tuple,
     value: Any,
     orientation: Any,
     *,
     signed: bool,
 ) -> Any:
     """Differentiate the half-angle chord using the two unit hue vectors."""
-    a1, b1, a2, b2 = coordinates
-    r1, r2 = radii
-    u1, v1, u2, v2 = _ordered(xp, (a1 / r1, b1 / r1, a2 / r2, b2 / r2))
+    u1, v1, u2, v2 = ordered(xp, unit_vectors)
     # The Lab partials point perpendicular to the mean hue. For nearby
     # hues rotate their sum. For distant hues their difference gives
     # the same direction without cancellation near 180 degrees.
@@ -168,24 +167,32 @@ def hue_difference(
     norm = xp.hypot(nx, ny)
     sign = xp.where(wide if signed else ~wide, orientation, 1)
     divisor = xp.where(norm == 0, 1, norm)
-    nx, ny = _ordered(xp, (sign * nx / divisor, sign * ny / divisor))
-    root1, root2 = _ordered(xp, (xp.sqrt(r1), xp.sqrt(r2)))
-    scale1, scale2 = _ordered(xp, (root2 / root1, root1 / root2))
+    nx, ny = ordered(xp, (sign * nx / divisor, sign * ny / divisor))
+    root1, root2 = ordered(xp, roots)
+    scale1, scale2 = ordered(xp, (root2 / root1, root1 / root2))
     return with_partials(
         xp, value, coordinates, (scale1 * nx, scale1 * ny, -scale2 * nx, -scale2 * ny)
     )
 
 
 def rotation(
-    xp: Any, coordinates: tuple, radii: tuple, mean_hue: Any, value: Any
+    xp: Any,
+    coordinates: tuple,
+    unit_vectors: tuple,
+    radii: tuple,
+    mean_chroma: Any,
+    mean_hue: Any,
 ) -> Any:
     """Include the inverse radius before rounding the tiny angular derivative."""
-    a1, b1, a2, b2 = coordinates
+    u1, v1, u2, v2 = unit_vectors
     r1, r2 = radii
-    mean_chroma = (r1 + r2) / 2
     log_f, log_df = root_logs(xp, mean_chroma)
+    chroma_root = xp.where(mean_chroma == 0, 0, xp.exp(log_f))
     z = (mean_hue - 275) / 25
-    log_angle = math.log(math.pi / 3) - z**2
+    z_squared = z**2
+    delta_theta = 30 * xp.exp(-z_squared)
+    value = -xp.sin((2 * delta_theta) * (math.pi / 180)) * (2 * chroma_root)
+    log_angle = math.log(math.pi / 3) - z_squared
     angle = xp.exp(log_angle)
     safe_angle = xp.where(angle == 0, 1, angle)
     sinc = xp.where(angle == 0, 1, xp.sin(safe_angle) / safe_angle)
@@ -194,20 +201,18 @@ def rotation(
     common = log_f + log_angle + log_z + math.log(2 * 180 / (25 * math.pi))
     angular = xp.where(z > 0, 1, xp.where(z < 0, -1, z)) * xp.cos(angle)
     partials = []
-    for a, b, r in ((a1, b1, r1), (a2, b2, r2)):
-        u, v = a / r, b / r
+    for u, v, r in ((u1, v1, r1), (u2, v2, r2)):
         slope = angular * xp.exp(common - xp.log(r))
         partials.extend((radial * u - slope * v, radial * v + slope * u))
     return with_partials(xp, value, coordinates, tuple(partials))
 
 
-def radial_difference(xp: Any, coordinates: tuple, radii: tuple, projected: Any) -> Any:
+def radial_difference(
+    xp: Any, coordinates: tuple, unit_vectors: tuple, projected: Any
+) -> Any:
     """Use the accurate difference of norms with its radial derivatives."""
-    a1, b1, a2, b2 = coordinates
-    r1, r2 = radii
-    return with_partials(
-        xp, projected, coordinates, (-a1 / r1, -b1 / r1, a2 / r2, b2 / r2)
-    )
+    u1, v1, u2, v2 = unit_vectors
+    return with_partials(xp, projected, coordinates, (-u1, -v1, u2, v2))
 
 
 def cartesian_distance(
@@ -215,7 +220,7 @@ def cartesian_distance(
     distance: Any,
     components: tuple,
     displacement: tuple,
-    smaller_chroma: Any,
+    close: Any,
     scales: tuple,
     scale_difference: Any,
     rotation_term: Any = None,
@@ -235,7 +240,7 @@ def cartesian_distance(
     S_C, S_H = scales
     D = xp.where(distance == 0, 1, distance)
     x, y = dx / S_H, dy / S_H
-    nx, ny, nC = _ordered(xp, (x / D, y / D, C / D))
+    nx, ny, nC = ordered(xp, (x / D, y / D, C / D))
     ratio = S_C / S_H
     gap = scale_difference / S_H
     d_C = gap * (1 + ratio) * nC
@@ -252,15 +257,6 @@ def cartesian_distance(
         d_C = d_C + (rotation_term / 2) * (H / D)
         operands += (H, rotation_term)
         partials += ((rotation_term / 2) * nC, (nC / 2) * H)
-    # Subtracting nearly equal weights loses at least half the working digits
-    # here. Use the existing weighted-distance rule for larger separations.
-    similar_weights = (
-        xp.abs(scale_difference) <= math.sqrt(xp.finfo(distance.dtype).eps) * S_H
-    )
-    # When the chord reaches past the neutral axis from the smaller radius,
-    # angular derivatives of the scale factors can dominate. The polar rule
-    # retains their cancellation for such unbalanced pairs.
-    close = similar_weights & (xp.hypot(dx, dy) <= smaller_chroma)
     # An extreme CMC weight can overflow an unused partial. Its zero adjoint
     # would still propagate NaN, so disable those partials before backward.
     partials = tuple(xp.where(close, p, 0) for p in (*partials, d_C))
@@ -329,13 +325,18 @@ def differentiable_values(
     parameters: tuple,
     *,
     distance_only: bool | None,
+    all_eager: Callable,
 ) -> tuple:
     """Evaluate the per-quantity first-order rules for a Lab formula."""
     first, second = _working_precision(xp, a), _working_precision(xp, b)
 
+    widened_chroma = a.dtype == b.dtype == xp.float32 and first.dtype == xp.float64
+
     def diagnostics() -> tuple:
         inputs = _diagnostic_inputs(xp, a, b)
-        return formula(xp, *inputs, *parameters, differentiate=True)
+        return formula(
+            xp, *inputs, *parameters, differentiate=True, widened_chroma=widened_chroma
+        )
 
     if distance_only is None:
         quantities = diagnostics()
@@ -343,13 +344,32 @@ def differentiable_values(
         # At a finite match the scalar Lab gradient is zero by convention. Use
         # constant inputs on that AD path: a tiny nonzero chroma can otherwise
         # multiply a zero adjoint by an overflowing inverse radius.
-        match = xp.all((first == second) & xp.isfinite(first), axis=-1, keepdims=True)
-        safe_a = xp.where(match, 0, first)
-        safe_b = xp.where(match, 0, second)
-        quantities = formula(xp, safe_a, safe_b, *parameters, differentiate=True)[:1]
+        # Different lightnesses rule out a match without scanning or
+        # copying both Lab arrays. Keep the masked path for broadcasting.
+        if first.shape == second.shape and all_eager(
+            xp, first[..., 0] != second[..., 0]
+        ):
+            safe_a, safe_b = first, second
+        else:
+            match = xp.all(
+                (first == second) & xp.isfinite(first), axis=-1, keepdims=True
+            )
+            safe_a = xp.where(match, 0, first)
+            safe_b = xp.where(match, 0, second)
+        quantities = formula(
+            xp,
+            safe_a,
+            safe_b,
+            *parameters,
+            differentiate=True,
+            widened_chroma=widened_chroma,
+        )[:1]
         if not distance_only:
             # Each diagnostic has its own derivative at the original inputs.
             quantities += diagnostics()[1:]
+    if distance_only and all_eager(xp, ~quantities[0][1]):
+        return (quantities[0][0],)
+
     # The marker has derivative one in each Lab coordinate. Its coefficient
     # makes the derivative undefined only where this quantity has a singularity.
     marker = xp.sum(first, axis=-1) + xp.sum(second, axis=-1)
