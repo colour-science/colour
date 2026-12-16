@@ -1436,10 +1436,9 @@ def xp_fallback_numpy(
 
     ``like`` defaults to the first non-*NumPy* array of ``arrays``. Floating
     results are cast to the promoted dtype of the floating inputs, e.g.
-    :func:`numpy.interp` always returns float64. Array elements of a tuple
-    result are converted, other elements, e.g. the :func:`numpy.linspace`
-    step, are returned unchanged. With a *NumPy* ``xp``, ``function`` is
-    called directly and no warning is emitted.
+    :func:`numpy.interp` always returns float64. For tuple results, only array
+    elements are converted. With a *NumPy* ``xp``, ``function`` is called
+    directly and no warning is emitted.
 
     Parameters
     ----------
@@ -1492,10 +1491,11 @@ def xp_fallback_numpy(
 
     result = function(*arrays_numpy, **kwargs)
 
-    if isinstance(result, tuple):
-        return tuple(to_xp(r) for r in result)
-
-    return to_xp(np.asarray(result))
+    # An explicit namespace also applies when automatic dispatch is disabled.
+    with array_api_enable(True):
+        if isinstance(result, tuple):
+            return tuple(to_xp(r) for r in result)
+        return to_xp(np.asarray(result))
 
 
 def _runtime_warning_xp_downcast(
@@ -1844,7 +1844,20 @@ def xp_interp(
     except (AttributeError, TypeError):
         pass
 
-    return xp_fallback_numpy("xp_interp", np.interp, x, x_data, fp, xp=xp)
+    def interpolate() -> NDArrayFloat:
+        x_host, x_data_host, fp_host = (as_ndarray(a) for a in (x, x_data, fp))
+        result = np.interp(x_host, x_data_host, fp_host)
+        if np.issubdtype(fp_host.dtype, np.inexact):
+            result = result.astype(fp_host.dtype, copy=False)
+        if (
+            is_torch_namespace(xp)
+            and x_host.dtype == np.float32
+            and result.dtype == np.float64
+        ):
+            result = result.astype(np.float32)
+        return result
+
+    return xp_fallback_numpy("xp_interp", interpolate, xp=xp, like=x)
 
 
 def xp_trapezoid(
@@ -1893,10 +1906,14 @@ def xp_trapezoid(
     except (AttributeError, TypeError):
         pass
 
-    arrays = (y,) if x is None else (y, x)
-
+    # Let NumPy determine the result dtype, including the effect of ``dx``.
     return xp_fallback_numpy(
-        "xp_trapezoid", np.trapezoid, *arrays, xp=xp, dx=dx, axis=axis
+        "xp_trapezoid",
+        lambda: np.trapezoid(
+            as_ndarray(y), x=as_ndarray(x) if x is not None else None, dx=dx, axis=axis
+        ),
+        xp=xp,
+        like=y,
     )
 
 
@@ -2012,7 +2029,13 @@ def xp_gradient(
             return result[0]
         return result  # pyright: ignore
 
-    return xp_fallback_numpy("xp_gradient", np.gradient, f, *varargs, xp=xp, axis=axis)
+    def gradient(f: NDArray) -> NDArrayFloat | tuple[NDArrayFloat, ...]:
+        result = np.gradient(f, *(as_ndarray(v) for v in varargs), axis=axis)
+        return tuple(result) if isinstance(result, (tuple, list)) else result
+
+    result = xp_fallback_numpy("xp_gradient", gradient, f, xp=xp)
+
+    return list(result) if isinstance(result, tuple) else result
 
 
 def xp_resize(
@@ -2808,7 +2831,7 @@ def xp_linspace(
     xp: ProtocolArrayNamespace | ModuleType | None = None,
     like: Any = None,
     **kwargs: Any,
-) -> NDArrayFloat | tuple[NDArrayFloat, float]:
+) -> NDArrayFloat | tuple[NDArrayFloat, float | NDArrayFloat]:
     """
     *Array API* compatible implementation of :func:`numpy.linspace` with
     extra keyword arguments such as *retstep* and *dtype*.
@@ -2874,16 +2897,15 @@ def xp_linspace(
         # integer linspace instead truncates negative samples towards zero.
         return xp_astype(xp.floor(result), dtype, xp=xp) if integer_output else result
     except (AttributeError, TypeError):
-        # ``start`` and ``stop`` are converted in the closure so that they do
-        # not override the requested ``dtype``.
-        return xp_fallback_numpy(
-            "xp_linspace",
-            lambda: np.linspace(
-                as_ndarray(start), as_ndarray(stop), num, dtype=numpy_dtype, **kwargs
-            ),
-            xp=xp,
-            like=like,
+        result = np.linspace(
+            as_ndarray(start), as_ndarray(stop), num, dtype=numpy_dtype, **kwargs
         )
+
+    # Keep the fallback's step on the host, including for array endpoints.
+    samples = result[0] if isinstance(result, tuple) else result
+    samples = xp_fallback_numpy("xp_linspace", np.asarray, samples, xp=xp, like=like)
+
+    return (samples, result[1]) if isinstance(result, tuple) else samples
 
 
 def xp_pad(
@@ -5861,7 +5883,9 @@ def in_array(a: ArrayLike, b: ArrayLike, tolerance: Real = EPSILON) -> NDArray:
 
     d = xp.abs(xp_reshape(a, (-1,), xp=xp) - b[..., None])
 
-    return xp_reshape(xp.any(d <= float(tolerance), axis=0), a.shape, xp=xp)
+    tolerance_array = xp_as_array(tolerance, dtype=d.dtype, xp=xp, like=d)
+
+    return xp_reshape(xp.any(d <= tolerance_array, axis=0), a.shape, xp=xp)
 
 
 def tstack(

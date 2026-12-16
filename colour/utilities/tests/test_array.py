@@ -24,8 +24,6 @@ from colour.constants import (
 )
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Generator
-
     from colour.hints import (
         Annotated,
         Any,
@@ -1473,9 +1471,43 @@ class TestXpInterp:
 
         assert "LinearInterpolator" in str(warnings[0].message)
 
+    def test_xp_interp_fallback_dtype(self, xp: ModuleType) -> None:
+        """Test that the *NumPy* fallback preserves the ordinate dtype."""
+
+        if xp.__name__ != "torch":
+            pytest.skip("Requires the PyTorch interpolation fallback.")
+
+        with xp.device("cpu"):
+            coordinates = xp.asarray([0.0, 1.0], dtype=xp.float64)
+            query = xp.asarray([0.5], dtype=xp.float64)
+            for dtype in (xp.float32, xp.complex64):
+                ordinates = xp.asarray([0, 2], dtype=dtype)
+                with pytest.warns(ColourRuntimeWarning, match="xp_interp"):
+                    result = xp_interp(query, coordinates, ordinates)
+                assert result.dtype == dtype
+                assert result.device == query.device
+                xp_assert_close(result, [1])
+
 
 class TestXpTrapezoid:
     """Define :func:`colour.utilities.xp_trapezoid` unit tests."""
+
+    @pytest.mark.usefixtures("float32")
+    def test_xp_trapezoid_fallback_dtype(
+        self, xp: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test the fallback with explicitly double-precision spacing."""
+
+        if xp.__name__ != "torch":
+            pytest.skip("Requires PyTorch.")
+
+        monkeypatch.delattr(xp, "trapezoid")
+        y = xp.asarray([1, 4, 9], dtype=xp.float32, device="cpu")
+        spacing = np.float64(0.2)
+        with pytest.warns(ColourRuntimeWarning, match="xp_trapezoid"):
+            result = xp_trapezoid(y, dx=spacing, xp=xp)
+        assert result.dtype == xp.float64
+        xp_assert_close(result, np.trapezoid(as_ndarray(y), dx=spacing))
 
     def test_xp_trapezoid(self, xp: ModuleType) -> None:
         """Test :func:`colour.utilities.xp_trapezoid` definition."""
@@ -1602,6 +1634,27 @@ class TestXpGradient:
             result = xp_gradient(np.array([1.0, 3.0, 6.0]), spacing)
         xp_assert_close(result, [2.0, 2.5, 3.0], atol=TOLERANCE_ABSOLUTE_TESTS)
         assert getattr(result, "device", None) == getattr(spacing, "device", None)
+
+    def test_xp_gradient_fallback(
+        self, xp: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test the result structure and dtype of the *NumPy* fallback."""
+
+        if xp.__name__ != "torch":
+            pytest.skip("Requires PyTorch.")
+
+        monkeypatch.delattr(xp, "gradient")
+        values = xp.asarray([[0, 1, 4], [2, 3, 6]], dtype=xp.float32)
+        spacing = xp.asarray([0, 1, 2], dtype=xp.float32)
+        with pytest.warns(ColourRuntimeWarning, match="xp_gradient"):
+            result = xp_gradient(values, 0.5, spacing, xp=xp)
+
+        assert isinstance(result, list)
+        expected = np.gradient(as_ndarray(values), 0.5, as_ndarray(spacing))
+        for gradient, reference in zip(result, expected, strict=True):
+            assert gradient.dtype == xp.float32
+            assert gradient.device == values.device
+            xp_assert_close(gradient, reference)
 
 
 class TestXpResize:
@@ -2332,6 +2385,34 @@ class TestXpLinspace:
                 assert getattr(values, "device", None) == getattr(start, "device", None)
                 if isinstance(sampled, tuple):
                     xp_assert_close(sampled[1], 0.75, atol=TOLERANCE_ABSOLUTE_TESTS)
+
+    def test_xp_linspace_explicit_namespace(self, xp: ModuleType) -> None:
+        """Test that the fallback honours an explicit namespace."""
+
+        if xp.__name__ != "torch":
+            pytest.skip("Requires the PyTorch linspace fallback.")
+
+        reference = xp.asarray(0.0)
+        with (
+            array_api_enable(False),
+            pytest.warns(ColourRuntimeWarning, match="xp_linspace"),
+        ):
+            result = xp_linspace(0, 1, num=3, retstep=True, xp=xp, like=reference)
+
+        assert isinstance(result, tuple)
+        values, step = result
+        assert isinstance(values, xp.Tensor)
+        assert values.device == reference.device
+        xp_assert_equal(values, [0, 0.5, 1])
+        assert step == 0.5
+
+        with pytest.warns(ColourRuntimeWarning, match="xp_linspace"):
+            result = xp_linspace([0, 1], [2, 5], num=3, retstep=True, xp=xp)
+        assert isinstance(result, tuple)
+        values, step = result
+        assert isinstance(values, xp.Tensor)
+        assert isinstance(step, np.ndarray)
+        xp_assert_equal(step, [1, 2])
 
 
 class TestXpPad:
@@ -3216,21 +3297,12 @@ class TestSetDefaultIntegerDtype:
         set_default_int_dtype(np.int64)
 
 
+@pytest.mark.usefixtures("float32")
 class TestSetDefaultFloatDtype:
     """
     Define :func:`colour.utilities.array.set_default_float_dtype` definition unit
     tests methods.
     """
-
-    @pytest.fixture(autouse=True)
-    def _restore_default_float_dtype(self) -> Generator[None, None, None]:
-        """
-        Restore the default float dtype after each test to avoid
-        cross-test bleed under *pytest-xdist*.
-        """
-
-        yield
-        set_default_float_dtype(np.float64)
 
     def test_set_default_float_dtype(self) -> None:
         """
@@ -3238,7 +3310,7 @@ class TestSetDefaultFloatDtype:
         definition.
         """
 
-        assert as_float_array(np.ones(3)).dtype == np.float64
+        assert as_float_array(np.ones(3)).dtype == np.float32
 
         set_default_float_dtype(np.float16)
 
@@ -3272,7 +3344,6 @@ class TestSetDefaultFloatDtype:
         )
 
         dtype = np.float32
-        set_default_float_dtype(dtype)
 
         for source, target, _callable in CONVERSION_SPECIFICATIONS_DATA:
             if target in ("Hexadecimal", "Munsell Colour"):
@@ -4460,6 +4531,20 @@ class TestInArray:
         xp_assert_equal(reverse, [True, False])
         assert getattr(result, "device", None) == getattr(native, "device", None)
         assert getattr(reverse, "device", None) == getattr(native, "device", None)
+
+    def test_in_array_traced_tolerance(self, xp: ModuleType) -> None:
+        """Test :func:`colour.utilities.array.in_array` with a traced tolerance."""
+
+        if xp.__name__ != "jax.numpy":
+            pytest.skip("Requires JAX JIT.")
+
+        jax = pytest.importorskip("jax")
+        a = xp.asarray([1.0, 2.0])
+        b = xp.asarray([1.1, 3.0])
+        compare = jax.jit(lambda tolerance: in_array(a, b, tolerance))
+
+        xp_assert_equal(compare(0.2), [True, False])
+        xp_assert_equal(compare(0.05), [False, False])
 
     def test_n_dimensional_in_array(self, xp: ModuleType) -> None:
         """
