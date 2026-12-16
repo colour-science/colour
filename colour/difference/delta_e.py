@@ -481,8 +481,13 @@ def _weighted_LCH(
         a_1, b_1, a_2, b_2 = (
             ad.with_partials(xp, v, (v,), (balance,)) for v in (a_1, b_1, a_2, b_2)
         )
+        # Create constant CMC weights on the input device. Promoting a
+        # host scalar with asarray can interrupt CUDA Graph capture.
         lightness_weight, chroma_weight = (
-            xp_as_array(w, dtype=first.dtype, xp=xp, like=first) for w in parameters
+            xp.full((), w, dtype=first.dtype, device=getattr(first, "device", None))
+            if isinstance(w, (int, float, np.integer, np.floating))
+            else xp_as_array(w, dtype=first.dtype, xp=xp, like=first)
+            for w in parameters
         )
         parameters = (lightness_weight, ad.constant(xp, chroma_weight))
     length = partial(ad.radius, xp) if differentiate else xp.hypot
@@ -640,8 +645,10 @@ def _forward_LCH(
         xp.where(regular, v, 0) for v in (delta_a, delta_b, delta_C)
     )
     safe_S_H = xp.where(regular, S_H, 1)
+    # Use clip for scalar bounds throughout. Binary maximum can promote
+    # a scalar to a device tensor via a host copy during CUDA Graph capture.
     delta_H_squared = xp.where(
-        zero_hue, 0, xp.maximum(0, safe_a**2 + safe_b**2 - safe_delta_C**2)
+        zero_hue, 0, xp.clip(safe_a**2 + safe_b**2 - safe_delta_C**2, 0, None)
     )
     dC = safe_delta_C / S_C
     dL = xp.where(xp.abs(L) < limit, L, 0)
@@ -761,7 +768,7 @@ def _cartesian_LCH(
         polar = polar & polar_possible
     if differentiate:
         alpha = xp.where(polar, 0, alpha)
-    beta = alpha / (1 + xp.sqrt(xp.maximum(0, 1 + alpha * (ux**2 + uy**2))))
+    beta = alpha / (1 + xp.sqrt(xp.clip(1 + alpha * (ux**2 + uy**2), 0, None)))
     vx, vy = (
         divide(delta_a + beta * ux * delta_chroma, S_H),
         divide(delta_b + beta * uy * delta_chroma, S_H),
@@ -825,8 +832,8 @@ def _close_chroma(
         )
         return _close_chroma_components(xp, a1 - a2, b1 - b2, magnitudes)
     a, b = first[..., 1:], second[..., 1:]
-    scale = xp.maximum(
-        1, xp.maximum(xp.max(xp.abs(a), axis=-1), xp.max(xp.abs(b), axis=-1))
+    scale = xp.clip(
+        xp.maximum(xp.max(xp.abs(a), axis=-1), xp.max(xp.abs(b), axis=-1)), 1, None
     )
     return xp.max(xp.abs(a - b), axis=-1) <= math.sqrt(xp.finfo(a.dtype).eps) * scale
 
@@ -835,7 +842,7 @@ def _close_chroma_components(
     xp: typing.Any, delta_a: typing.Any, delta_b: typing.Any, magnitudes: tuple
 ) -> typing.Any:
     """Test component-wise proximity using the original chroma magnitudes."""
-    scale = xp.maximum(1, xp.maximum(*magnitudes))
+    scale = xp.clip(xp.maximum(*magnitudes), 1, None)
     return (
         xp.maximum(xp.abs(delta_a), xp.abs(delta_b))
         <= math.sqrt(xp.finfo(delta_a.dtype).eps) * scale
@@ -1180,8 +1187,8 @@ def _exact_hue_cross_sign(
     # Each nonzero mantissa has magnitude between 1 and 2, up to rounding
     # at a binade boundary. A scale of eight suffices for widely separated products.
     shift = xp.clip(exponent_left - exponent_right, -3, 3)
-    left_scale = 1 << xp.astype(xp.maximum(shift, 0), word)
-    right_scale = 1 << xp.astype(xp.maximum(-shift, 0), word)
+    left_scale = 1 << xp.astype(xp.clip(shift, 0, None), word)
+    right_scale = 1 << xp.astype(xp.clip(-shift, 0, None), word)
     left = left * xp.astype(left_scale, a_1.dtype)
     right = right * xp.astype(right_scale, a_1.dtype)
     # If the leading products tie, their exact difference fits in one word:

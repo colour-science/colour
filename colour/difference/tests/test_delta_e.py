@@ -124,6 +124,50 @@ def test_delta_E_value_only_graph(xp: ModuleType, float_dtype: type) -> None:
         assert xp.all(xp.isfinite(gradient)) and xp.any(gradient != 0)
 
 
+def test_delta_E_cuda_graph(xp: ModuleType, float_dtype: type) -> None:
+    """Replay distances and both Lab gradients on ordinary and matching pairs."""
+    if xp.__name__ != "torch" or xp.get_default_device().type != "cuda":
+        pytest.skip("Requires PyTorch CUDA Graphs.")
+
+    dtype = getattr(xp, float_dtype.__name__)
+    first = xp.tensor([[50, 7, 12], [60, 2, 4]], dtype=dtype, requires_grad=True)
+    second = xp.tensor([[45, 3, 5], [53, 12, 4]], dtype=dtype, requires_grad=True)
+
+    def evaluate() -> tuple:
+        outputs = []
+        for metric in (delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC):
+            distance = metric(first, second)
+            outputs.extend(
+                (distance, *xp.autograd.grad(distance.sum(), (first, second)))
+            )
+        return tuple(outputs)
+
+    # A cached device scalar from warmup could hide an illegal host copy.
+    with caching_enable(False):
+        stream = xp.cuda.Stream()
+        stream.wait_stream(xp.cuda.current_stream())
+        with xp.cuda.stream(stream):
+            for _ in range(3):
+                evaluate()
+        xp.cuda.current_stream().wait_stream(stream)
+        graph = xp.cuda.CUDAGraph()
+        with xp.cuda.graph(graph):
+            captured = evaluate()
+
+        # The second replay crosses a hue boundary and contains an exact match.
+        for batch in (
+            second.detach().clone(),
+            first.new_tensor([[55, -14, -24], [60, 2, 4]]),
+        ):
+            with xp.no_grad():
+                second.copy_(batch)
+            graph.replay()
+            for actual, expected in zip(captured, evaluate(), strict=True):
+                xp.testing.assert_close(
+                    actual, expected, rtol=0, atol=0, equal_nan=True
+                )
+
+
 def test_delta_E_forward_fallbacks(xp: ModuleType, float_dtype: type) -> None:
     """Skip both fallbacks for ordinary pairs and retain them in a mixed batch."""
     if xp.__name__ == "torch" and not hasattr(
