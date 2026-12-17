@@ -893,6 +893,7 @@ def xp_as_array(
     xp: ProtocolArrayNamespace | ModuleType | None = None,
     like: Any = None,
     copy: bool | None = None,
+    cache_constant: bool = False,
 ) -> NDArray:
     """
     Convert the specified variable :math:`a` to the target namespace.
@@ -921,6 +922,9 @@ def xp_as_array(
         semantics). When *None* (default), copy only when necessary
         (dtype change, namespace promotion). The scalar-promotion cache
         is bypassed when ``copy=True``.
+    cache_constant
+        Also cache larger, fixed *NumPy* tables on *CUDA* during warmup.
+        Use only for constants shared across calls, never for input data.
 
     Returns
     -------
@@ -1031,7 +1035,9 @@ def xp_as_array(
             # which share a hash and compare equal; the tuple itself is the
             # cache key so distinct constants can never collide on a hash.
             cache_key = ("scalar", type(a).__name__, a, id(xp), str(device), dtype)
-        elif isinstance(a, np.ndarray) and a.size <= 16:
+        elif isinstance(a, (np.ndarray, np.number)) and (
+            a.size <= 16 or (cache_constant and getattr(device, "type", None) == "cuda")
+        ):
             # ``a.dtype`` is part of the key: ``array([0])`` and ``array([0.0])``
             # share ``tobytes`` output but must not share a cache entry.
             cache_key = (
@@ -1111,6 +1117,7 @@ def xp_as_float_array(
     *,
     xp: ProtocolArrayNamespace | ModuleType | None = None,
     like: Any = None,
+    cache_constant: bool = False,
 ) -> NDArrayFloat:
     """
     Convert the specified variable :math:`a` to a float array in the target
@@ -1126,6 +1133,8 @@ def xp_as_float_array(
         Array namespace module. If *None*, derived from ``a``.
     like
         Reference array whose device to match.
+    cache_constant
+        Cache fixed *NumPy* tables on *CUDA* as in :func:`xp_as_array`.
 
     Returns
     -------
@@ -1138,7 +1147,9 @@ def xp_as_float_array(
     array([1., 2., 3.])
     """
 
-    return xp_as_array(a, dtype=DTYPE_FLOAT_DEFAULT, xp=xp, like=like)
+    return xp_as_array(
+        a, dtype=DTYPE_FLOAT_DEFAULT, xp=xp, like=like, cache_constant=cache_constant
+    )
 
 
 def xp_as_float_arrays(

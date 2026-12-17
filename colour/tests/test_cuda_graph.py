@@ -7,6 +7,8 @@ import typing
 import pytest
 
 from colour.algebra import sdiv
+from colour.colorimetry import SpectralShape, msds_to_XYZ, sd_to_XYZ
+from colour.recovery import RGB_to_msds_Gaussian, RGB_to_msds_Smits1999
 
 if typing.TYPE_CHECKING:
     from colour.hints import Any, Callable, ModuleType
@@ -63,4 +65,35 @@ def test_sdiv_cuda_graph(cuda: ModuleType) -> None:
         lambda pair: sdiv(pair[0], pair[1]),
         cuda.tensor([[1.0, 0.0], [0.5, 0.0]]),
         cuda.tensor([[3.0, 4.0], [0.0, 2.0]]),
+    )
+
+
+def test_spectral_integration_cuda_graph(cuda: ModuleType) -> None:
+    """Reuse fixed weights while changing the reflectances in a CUDA Graph."""
+
+    shape = SpectralShape(360, 780, 10)
+    spectra = cuda.linspace(0.1, 0.9, 2 * len(shape.wavelengths)).reshape(2, -1)
+    _assert_replay(
+        cuda,
+        lambda sd: sd_to_XYZ(sd, method="Integration", shape=shape),
+        spectra[0],
+        spectra[1],
+    )
+    _assert_replay(
+        cuda,
+        lambda data: msds_to_XYZ(data, method="Integration", shape=shape),
+        spectra,
+        1 - spectra,
+    )
+
+
+@pytest.mark.parametrize("recover", [RGB_to_msds_Smits1999, RGB_to_msds_Gaussian])
+def test_spectral_recovery_cuda_graph(cuda: ModuleType, recover: Callable) -> None:
+    """Reuse the basis while switching the minimum and maximum RGB channels."""
+
+    _assert_replay(
+        cuda,
+        lambda rgb: recover(rgb, as_array=True),
+        cuda.tensor([[0.1, 0.6, 0.3]]),
+        cuda.tensor([[0.8, 0.2, 0.5]]),
     )

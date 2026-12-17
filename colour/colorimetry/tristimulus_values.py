@@ -148,6 +148,11 @@ _CACHE_SD_TO_XYZ: dict = CACHE_REGISTRY.register_cache(f"{__name__}._CACHE_SD_TO
 def _is_cache_safe(a: Any) -> bool:
     """Return whether the specified value can safely key a result cache."""
 
+    # Hashing a CUDA input reads the device back to the host. A result
+    # cached at warmup would also be stale when the graph is replayed.
+    if getattr(a, "is_cuda", False):
+        return False
+
     namespace = getattr(a, "__array_namespace__", None)
     if namespace is not None and is_jax_namespace(namespace()):
         return False
@@ -727,8 +732,8 @@ def tristimulus_weighting_factors_integration(
     xp = array_namespace(XYZ_b, S, k)
 
     reference = next((a for a in (XYZ_b, S, k) if is_non_ndarray(a)), XYZ_b)
-    XYZ_b = xp_as_float_array(XYZ_b, xp=xp, like=reference)
-    S = xp_as_float_array(S, xp=xp, like=XYZ_b)
+    XYZ_b = xp_as_float_array(XYZ_b, xp=xp, like=reference, cache_constant=True)
+    S = xp_as_float_array(S, xp=xp, like=XYZ_b, cache_constant=True)
     d_w = cmfs.shape.interval
 
     # normalisation constant k from Y = 100 of perfect diffuser
@@ -942,7 +947,7 @@ def sd_to_XYZ_integration(
         R = xp_matrix_transpose(R, xp=xp)
 
     R = xp_as_float_array(R, xp=xp)
-    A = xp_as_float_array(A, xp=xp, like=R)
+    A = xp_as_float_array(A, xp=xp, like=R, cache_constant=True)
 
     XYZ = from_range_100(xp.matmul(R, A))
 

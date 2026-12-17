@@ -634,6 +634,15 @@ Common Pitfalls
     CPU-to-GPU transfers of module-level matrices and tolerance scalars;
     when debugging unexpected device placement, disable it first.
 
+    When capturing a *PyTorch* CUDA Graph, first warm up spectral
+    integration or recovery with caching enabled. This puts fixed
+    *NumPy* weighting tables and recovery bases on the target device.
+    Keep the cache alive until the last replay. Copy fresh spectra or
+    *RGB* values into the original input tensors before each replay.
+    Capture again if the spectral shape, observer, illuminant or basis
+    changes. Backend tensors supplied as trainable parameters retain
+    their gradients and bypass the constant cache.
+
 5.  **Module-level constants**: Matrices and lookup tables defined at module
     level with ``np.array`` are fine : they stay as *NumPy* arrays. Convert
     them inside functions using
