@@ -401,7 +401,7 @@ def sdiv(a: ArrayLike, b: ArrayLike) -> NDArrayFloat:
                 xp.isfinite(a)
                 & xp.isfinite(b)
                 & (b != 0)
-                & (xp.abs(a) > xp.finfo(a.dtype).max * xp.minimum(xp.abs(b), 1))
+                & (xp.abs(a) > xp.finfo(a.dtype).max * xp.clip(xp.abs(b), max=1))
             )
         ):
             runtime_warning('"sdiv" encountered an overflowing division.')
@@ -410,7 +410,7 @@ def sdiv(a: ArrayLike, b: ArrayLike) -> NDArrayFloat:
         """Divide finite lanes without recording invalid inactive operations."""
 
         finite = xp.isfinite(a) & xp.isfinite(b) & (b != 0)
-        within_limit = xp.abs(a) <= xp.finfo(a.dtype).max * xp.minimum(xp.abs(b), 1)
+        within_limit = xp.abs(a) <= xp.finfo(a.dtype).max * xp.clip(xp.abs(b), max=1)
         valid = finite & within_limit
         result = xp.where(valid, a, 0) / xp.where(valid, b, 1)
         if limit:
