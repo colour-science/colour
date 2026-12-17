@@ -227,6 +227,7 @@ Array API
     xp_round
     xp_select
     xp_setxor1d
+    xp_sign
     xp_sinc
     xp_sqrt
     xp_squeeze

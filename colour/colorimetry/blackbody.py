@@ -44,6 +44,7 @@ from colour.utilities import (
     xp_as_float_array,
     xp_log,
     xp_reshape,
+    xp_sign,
     xp_squeeze,
 )
 from colour.utilities.common import attest
@@ -196,7 +197,7 @@ def planck_law(
         - log(xp.pi)
     )
     p_tail = (
-        xp.where(c1 == 0, c1, xp.sign(c1))
+        xp.where(c1 == 0, c1, xp_sign(c1, xp=xp))
         * xp.exp(log_factor - 5 * xp.log(l_tail) - exponent_tail)
         / -xp.expm1(-exponent_tail)
     )
