@@ -21,6 +21,8 @@ import typing
 import numpy as np
 import torch
 
+from colour.utilities import is_array_api_enabled, is_torch_graph_active, xp_as_array
+
 from ._core import (
     SPRAGUE_A_COEFFICIENTS,
     SPRAGUE_C_COEFFICIENTS,
@@ -996,6 +998,21 @@ class NullInterpolator:
         self._default = value
 
 
+def _sprague_constant(values: Any, like: torch.Tensor) -> torch.Tensor:
+    """Promote fixed coefficients during CUDA Graph warmup."""
+
+    if like.is_cuda and is_array_api_enabled():
+        return xp_as_array(
+            np.asarray(values),
+            dtype=like.dtype,
+            xp=torch,
+            like=like,
+            cache_constant=True,
+        )
+
+    return torch.as_tensor(values, dtype=like.dtype, device=like.device)
+
+
 class SpragueInterpolator:
     """Fifth-order *Sprague (1880)* interpolant over uniformly spaced data."""
 
@@ -1039,9 +1056,7 @@ class SpragueInterpolator:
             ]
         )
 
-        coefficients = torch.as_tensor(
-            SPRAGUE_C_COEFFICIENTS, dtype=y.dtype, device=y.device
-        )
+        coefficients = _sprague_constant(SPRAGUE_C_COEFFICIENTS, y)
         if y.ndim == 2:
             coefficients = coefficients[..., None]
         windows = torch.stack([y[0:6], y[0:6], y[-6:], y[-6:]])
@@ -1050,7 +1065,7 @@ class SpragueInterpolator:
         origins = torch.where(large, windows[:, 0], 0)
         slope = torch.where(large, (windows[:, -1] - windows[:, 0]) / 5, 0)
         ramp = torch.arange(6, dtype=y.dtype, device=y.device)
-        positions = torch.as_tensor([-2, -1, 6, 7], dtype=y.dtype, device=y.device)
+        positions = _sprague_constant([-2, -1, 6, 7], y)
         if y.ndim == 2:
             ramp = ramp[:, None]
             positions = positions[:, None]
@@ -1064,7 +1079,14 @@ class SpragueInterpolator:
         """Evaluate the *Sprague (1880)* interpolant at the specified point(s)."""
 
         x = _as_float(x, like=self._y)
-        _validate_range(torch.atleast_1d(x), self._x)
+        valid = None
+        if is_torch_graph_active(x, xp=torch):
+            # Keep every gather in bounds even if a later replay supplies
+            # an invalid wavelength. Report those lanes as NaNs below.
+            valid = (x >= self._x[0]) & (x <= self._x[-1])
+            x = torch.where(valid, x, self._x[0])
+        else:
+            _validate_range(torch.atleast_1d(x), self._x)
 
         x_flat = torch.atleast_1d(x).reshape(-1)
         large = self._y_scale > 1
@@ -1086,18 +1108,14 @@ class SpragueInterpolator:
         windows = torch.where(
             reverse_b[None, ...], torch.flip(windows, dims=(0,)), windows
         )
-        weights = torch.as_tensor(
-            SPRAGUE_A_COEFFICIENTS, dtype=self._y.dtype, device=self._y.device
-        )
+        weights = _sprague_constant(SPRAGUE_A_COEFFICIENTS, self._y)
         windows_shape = windows.shape
         large = self._y_scale > 1
         slope = torch.where(large, (windows[3] - windows[1]) / 2, 0)
         curvature = torch.where(
             large, (windows[3] - 2 * windows[2] + windows[1]) / 2, 0
         )
-        offsets = torch.as_tensor(
-            [-2, -1, 0, 1, 2, 3], dtype=windows.dtype, device=windows.device
-        )
+        offsets = _sprague_constant([-2, -1, 0, 1, 2, 3], windows)
         offsets = offsets.reshape((6,) + (1,) * (windows.ndim - 1))
         centered = (
             windows
@@ -1113,11 +1131,7 @@ class SpragueInterpolator:
             [a[:1] + slope[None, ...], a[1:2] + curvature[None, ...], a[2:]], dim=0
         )
 
-        powers = torch.as_tensor(
-            [[1.0], [2.0], [3.0], [4.0], [5.0]],
-            dtype=self._y.dtype,
-            device=self._y.device,
-        )
+        powers = _sprague_constant([[1.0], [2.0], [3.0], [4.0], [5.0]], self._y)
         basis = t**powers
         if self._y.ndim == 2:
             basis = basis[..., None]
@@ -1127,9 +1141,7 @@ class SpragueInterpolator:
         t_b = (t[..., None] if self._y.ndim == 2 else t) * 256
         # Binary coordinate scaling keeps individual reverse-mode derivative
         # terms small until they have cancelled, then restores the query scale.
-        coordinate_powers = torch.as_tensor(
-            [256.0**k for k in range(1, 6)], dtype=a.dtype, device=a.device
-        )
+        coordinate_powers = _sprague_constant([256.0**k for k in range(1, 6)], a)
         coordinate_powers = coordinate_powers.reshape((5,) + (1,) * (a.ndim - 1))
         horner_a = a / coordinate_powers
         correction = horner_a[-1]
@@ -1140,7 +1152,12 @@ class SpragueInterpolator:
         values = torch.where(
             large, anchor + correction * self._y_scale, ordinary * self._y_scale
         )
-        return values.reshape((*x.shape, *self._y.shape[1:]))
+        values = values.reshape((*x.shape, *self._y.shape[1:]))
+        if valid is not None:
+            values = torch.where(
+                valid[..., None] if self._y.ndim == 2 else valid, values, torch.nan
+            )
+        return values
 
     @property
     def x(self) -> torch.Tensor:

@@ -49,7 +49,7 @@ import typing
 
 import numpy as np
 
-from colour.algebra import lagrange_coefficients, sdiv, sdiv_mode
+from colour.algebra import SpragueInterpolator, lagrange_coefficients, sdiv, sdiv_mode
 from colour.colorimetry import (
     SPECTRAL_SHAPE_DEFAULT,
     MultiSpectralDistributions,
@@ -88,6 +88,8 @@ from colour.utilities import (
     is_jax_namespace,
     is_non_ndarray,
     is_numpy_namespace,
+    is_torch_graph_active,
+    is_torch_namespace,
     optional,
     runtime_warning,
     validate_method,
@@ -2606,7 +2608,11 @@ def wavelength_to_XYZ(
     wavelength = xp_as_float_array(wavelength, xp=xp, like=reference)
 
     shape = cmfs.shape
-    if xp.min(wavelength) < float(shape.start) or xp.max(wavelength) > float(shape.end):
+    torch_sprague = is_torch_namespace(xp) and cmfs.interpolator is SpragueInterpolator
+    capture = torch_sprague and is_torch_graph_active(wavelength, xp=xp)
+    if not capture and (
+        xp.min(wavelength) < float(shape.start) or xp.max(wavelength) > float(shape.end)
+    ):
         error = (
             f'"{wavelength}nm" wavelength is not in '
             f'"[{shape.start}, {shape.end}]" domain!'
@@ -2614,9 +2620,24 @@ def wavelength_to_XYZ(
 
         raise ValueError(error)
 
+    if torch_sprague:
+        # Prepare the same observer tables during warmup and capture. Assigning
+        # values to a CMF object would read a tensor to validate finiteness.
+        domain = xp_as_float_array(
+            cmfs.wavelengths, xp=xp, like=wavelength, cache_constant=True
+        )
+        table = xp_as_float_array(values, xp=xp, like=wavelength, cache_constant=True)
+        interpolator = cmfs.interpolator(domain, table, **cmfs.interpolator_kwargs)
+        if capture:
+            # Sprague masks invalid samples. The extrapolator would select a
+            # variable number of wavelengths with boolean indexing.
+            return interpolator(wavelength)
+
+        return cmfs.extrapolator(interpolator, **cmfs.extrapolator_kwargs)(wavelength)
+
     if not is_numpy_namespace(xp):
         cmfs = cmfs.copy()
-        cmfs.values = xp_as_float_array(cmfs.values, xp=xp, like=wavelength)
+        cmfs.values = xp_as_float_array(values, xp=xp, like=wavelength)
 
     return xp_reshape(
         xp_as_float_array(

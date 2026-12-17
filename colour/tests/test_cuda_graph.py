@@ -7,9 +7,17 @@ import typing
 import pytest
 
 from colour.algebra import sdiv
-from colour.colorimetry import SpectralShape, msds_to_XYZ, sd_to_XYZ
+from colour.colorimetry import (
+    SpectralShape,
+    msds_to_XYZ,
+    planck_law,
+    sd_to_XYZ,
+    wavelength_to_XYZ,
+)
 from colour.models import XYZ_to_CAM02UCS, XYZ_to_CAM16UCS, XYZ_to_Lab
 from colour.recovery import RGB_to_msds_Gaussian, RGB_to_msds_Smits1999
+from colour.temperature import CCT_to_xy_CIE_D, CCT_to_xy_Kang2002
+from colour.utilities import ColourUsageWarning
 
 if typing.TYPE_CHECKING:
     from colour.hints import Any, Callable, ModuleType
@@ -123,3 +131,44 @@ def test_colour_appearance_cuda_graph(cuda: ModuleType, convert: Callable) -> No
         cuda.tensor([[0.21, 0.12, 0.05]]),
         cuda.tensor([[0.08, 0.34, 0.79]]),
     )
+
+
+@pytest.mark.parametrize("convert", [CCT_to_xy_CIE_D, CCT_to_xy_Kang2002])
+def test_temperature_cuda_graph(cuda: ModuleType, convert: Callable) -> None:
+    """Retain eager warnings and select the correct polynomial on replay."""
+
+    with pytest.warns(ColourUsageWarning):
+        convert(cuda.tensor([1000.0]))
+
+    cold = 4500.0 if convert is CCT_to_xy_CIE_D else 1900.0
+    _assert_replay(cuda, convert, cuda.tensor([cold]), cuda.tensor([8000.0]))
+
+
+def test_wavelength_cuda_graph(cuda: ModuleType) -> None:
+    """Validate eager queries and isolate invalid wavelengths during replay."""
+
+    query = cuda.tensor([413.25, 551.0, 700.0])
+    updated = cuda.tensor([470.0, 612.5, 725.5])
+    invalid = cuda.tensor([-1.0, 612.5, 1000.0])
+
+    def radiance(nm: Any) -> Any:
+        return planck_law(nm * 1e-9, 6500)
+
+    with pytest.raises(ValueError, match="domain"):
+        wavelength_to_XYZ(invalid)
+    with pytest.raises(AssertionError, match="positive"):
+        radiance(invalid)
+
+    _assert_replay(cuda, wavelength_to_XYZ, query, updated)
+    _assert_replay(cuda, radiance, query, updated)
+
+    graph = cuda.cuda.CUDAGraph()
+    with cuda.cuda.graph(graph):
+        xyz = wavelength_to_XYZ(query)
+        power = radiance(query)
+    query.copy_(invalid)
+    graph.replay()
+    assert cuda.isnan(xyz[[0, 2]]).all()
+    assert cuda.isnan(power[0])
+    cuda.testing.assert_close(xyz[1], wavelength_to_XYZ(updated)[1])
+    cuda.testing.assert_close(power[1:], radiance(invalid[1:]))

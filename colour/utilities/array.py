@@ -145,6 +145,7 @@ __all__ = [
     "is_numpy_namespace",
     "is_jax_namespace",
     "is_torch_namespace",
+    "is_torch_graph_active",
     "is_same_array_namespace",
     "is_gradient_tracked",
     "is_non_ndarray",
@@ -701,6 +702,42 @@ def is_torch_namespace(xp: ProtocolArrayNamespace | ModuleType) -> bool:
         return xpc.is_torch_namespace(xp)
 
     return xp.__name__ == "torch"
+
+
+def is_torch_graph_active(
+    a: Any, *, xp: ProtocolArrayNamespace | ModuleType | None = None
+) -> bool:
+    """
+    Return whether a *PyTorch* operation is being traced or captured.
+
+    Parameters
+    ----------
+    a
+        Input tensor whose device determines the current stream.
+    xp
+        Array namespace module. If *None*, derived from the input.
+
+    Returns
+    -------
+    :class:`bool`
+        Whether compilation, tracing or CUDA Graph capture prevents
+        reading a tensor value in Python.
+    """
+
+    xp = array_namespace(a) if xp is None else xp
+    if not is_torch_namespace(xp):
+        return False
+
+    torch = importlib.import_module("torch")
+    compiling = getattr(getattr(torch, "compiler", None), "is_compiling", None)
+    if (compiling is not None and compiling()) or torch.jit.is_tracing():
+        return True
+
+    if getattr(a, "is_cuda", False):
+        with torch.cuda.device(a.device):
+            return torch.cuda.is_current_stream_capturing()
+
+    return False
 
 
 def is_same_array_namespace(
