@@ -144,6 +144,43 @@ When dispatch is enabled, **Colour** inspects the input arrays to determine
 which backend to use. Pass a *JAX* array and the computation runs in *JAX*;
 pass a *PyTorch* tensor and it runs in *PyTorch*.
 
+Colour Differences at Singular Inputs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Automatic differentiation does not make every standard colour-difference
+formula differentiable at every input. An exact match has no unique ordinary
+gradient for the unsquared distance. A neutral colour has ``a* = b* = 0``;
+its chroma norm is not differentiable at that point. *CIEDE2000* additionally
+has hue-branch discontinuities :cite:`Sharma2004,Sharma2005b`.
+
+For *CIE 1994*, *CIEDE2000* and *CMC*, the distance is zero at an
+exact match. Its gradient there is undefined. Squaring the returned
+distance still differentiates through this cusp. Evaluate the squared
+formula directly when its derivative at a match is needed.
+
+Differentiability depends on which quantity is returned. For example,
+two neutral colours with different lightness have a smooth scalar distance
+with zero chromatic derivatives. The unsigned hue difference returned by
+*CIE 1994* and *CMC* has an undefined gradient at zero hue difference.
+The signed *CIEDE2000* hue difference between two chromatic colours with
+the same hue can vary smoothly through zero.
+
+A single neutral colour paired with a chromatic colour can give unequal
+one-sided slopes. For example, the squared *CIE 1994* distance between
+``(50, 0, 0)`` and ``(51, 1, 1)`` has one-sided ``a*`` slopes of approximately
+-1.82 and -2.18. For *CIEDE2000*, the rotation term can even give an
+unbounded slope. At opposite hues the distance can jump. The returned
+gradient at these singularities contains NaNs. See
+:func:`colour.difference.delta_E_CIE2000` for numerical examples.
+
+The forward calculation uses the configured floating-point precision.
+Near opposite hues, *CIEDE2000* uses the orientation of the chromatic
+vectors to distinguish the sides of the discontinuity when the computed
+angles round to 180 degrees apart. The first-order derivative calculation
+uses scaled Cartesian expressions and, where supported, wider intermediates.
+The result and input gradients retain their respective dtypes. A derivative
+outside the backend's numerical range can still overflow or underflow.
+
 Writing Backend-Aware Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
