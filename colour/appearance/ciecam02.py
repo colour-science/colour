@@ -77,6 +77,7 @@ from colour.utilities import (
     xp_degrees,
     xp_radians,
     xp_select,
+    xp_sign,
 )
 from colour.utilities.documentation import DocstringDict, is_documentation_building
 
@@ -367,9 +368,9 @@ M=np.float64(0.1088421...), H=np.float64(278.0607358...), HC=None)
     # Applying forward post-adaptation non-linear response compression,
     # sign-preserving for negative values per *Luo (2013)*.
     F_L_RGB_p = spow(F_L[..., None] * xp.abs(RGB_p) / 100, 0.42)
-    RGB_a = (400 * xp.sign(RGB_p) * F_L_RGB_p) / (27.13 + F_L_RGB_p) + 0.1
+    RGB_a = (400 * xp_sign(RGB_p, xp=xp) * F_L_RGB_p) / (27.13 + F_L_RGB_p) + 0.1
     F_L_RGB_pw = spow(F_L[..., None] * xp.abs(RGB_pw) / 100, 0.42)
-    RGB_aw = (400 * xp.sign(RGB_pw) * F_L_RGB_pw) / (27.13 + F_L_RGB_pw) + 0.1
+    RGB_aw = (400 * xp_sign(RGB_pw, xp=xp) * F_L_RGB_pw) / (27.13 + F_L_RGB_pw) + 0.1
 
     # Converting to preliminary cartesian coordinates :math:`a`,
     # :math:`b`.
@@ -603,7 +604,7 @@ def CIECAM02_to_XYZ(
     # Applying forward post-adaptation non-linear response compression
     # to the whitepoint.
     F_L_RGB_pw = spow(F_L[..., None] * xp.abs(RGB_pw) / 100, 0.42)
-    RGB_aw = (400 * xp.sign(RGB_pw) * F_L_RGB_pw) / (27.13 + F_L_RGB_pw) + 0.1
+    RGB_aw = (400 * xp_sign(RGB_pw, xp=xp) * F_L_RGB_pw) / (27.13 + F_L_RGB_pw) + 0.1
 
     # Computing achromatic response :math:`A_w` for the whitepoint.
     Raw, Gaw, Baw = tsplit(RGB_aw)
@@ -689,7 +690,7 @@ def CIECAM02_to_XYZ(
 
     # Applying inverse post-adaptation non-linear response compression.
     RGB_p = (
-        xp.sign(RGB_a - 0.1)
+        xp_sign(RGB_a - 0.1, xp=xp)
         * 100
         / F_L[..., None]
         * spow(

@@ -61,6 +61,7 @@ from colour.utilities import (
     xp_degrees,
     xp_radians,
     xp_select,
+    xp_sign,
 )
 
 __author__ = "Colour Developers"
@@ -313,7 +314,7 @@ M=np.float64(0.1074367...), H=np.float64(275.5949861...), HC=None)
     # :math:`(400 \\cdot |x|^{0.42}) / (27.13 + |x|^{0.42}) + 0.1` per
     # the *CIECAM16* spec.
     F_L_RGB_wc = spow(F_L[..., None] * xp.abs(RGB_wc) / 100, 0.42)
-    RGB_aw = (400 * xp.sign(RGB_wc) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
+    RGB_aw = (400 * xp_sign(RGB_wc, xp=xp) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
 
     q_L, q_U = 0.26, 150
     F_L_q_L_p = spow((F_L[..., None] * q_L) / 100, 0.42)
@@ -564,7 +565,7 @@ def CIECAM16_to_XYZ(
     # to the whitepoint, same form as in *CIECAM02* per the *CIECAM16*
     # spec.
     F_L_RGB_wc = spow(F_L[..., None] * xp.abs(RGB_wc) / 100, 0.42)
-    RGB_aw = (400 * xp.sign(RGB_wc) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
+    RGB_aw = (400 * xp_sign(RGB_wc, xp=xp) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
 
     # Computing achromatic response :math:`A_w` for the whitepoint,
     # same as in *CIECAM02*.

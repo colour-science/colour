@@ -160,6 +160,7 @@ __all__ = [
     "xp_log",
     "xp_log2",
     "xp_log10",
+    "xp_sign",
     "xp_sqrt",
     "xp_power",
     "xp_fallback_numpy",
@@ -1679,6 +1680,39 @@ def xp_log10(
     namespace, (operand,) = _xp_guarded_operands(a, where=where, xp=xp)
 
     return namespace.log10(operand)
+
+
+def xp_sign(
+    a: NDArray, *, xp: ProtocolArrayNamespace | ModuleType | None = None
+) -> NDArray:
+    """
+    Return element-wise signs while preserving NaNs and the input shape.
+
+    Parameters
+    ----------
+    a
+        Input array.
+    xp
+        Array namespace module. If *None*, derived from the input.
+
+    Returns
+    -------
+    :class:`numpy.ndarray` or equivalent backend result
+        Signs of the input values.
+
+    Examples
+    --------
+    >>> xp_sign(np.array([-2.0, 0.0, 2.0, np.nan]))
+    array([-1.,  0.,  1., nan])
+    """
+
+    xp = array_namespace(a) if xp is None else xp
+    if is_torch_namespace(xp) and getattr(a.dtype, "is_floating_point", False):
+        # PyTorch sign maps NaN to zero. array-api-compat restores NaNs
+        # with boolean indexing, which breaks tracing and CUDA capture.
+        return xp.where(xp.isnan(a), float("nan"), cast("Any", a).sign())
+
+    return xp.sign(a)
 
 
 def xp_sqrt(

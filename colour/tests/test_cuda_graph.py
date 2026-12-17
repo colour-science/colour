@@ -8,6 +8,7 @@ import pytest
 
 from colour.algebra import sdiv
 from colour.colorimetry import SpectralShape, msds_to_XYZ, sd_to_XYZ
+from colour.models import XYZ_to_CAM02UCS, XYZ_to_CAM16UCS, XYZ_to_Lab
 from colour.recovery import RGB_to_msds_Gaussian, RGB_to_msds_Smits1999
 
 if typing.TYPE_CHECKING:
@@ -87,6 +88,19 @@ def test_spectral_integration_cuda_graph(cuda: ModuleType) -> None:
     )
 
 
+@pytest.mark.usefixtures("float32")
+def test_spectral_lab_cuda_graph(cuda: ModuleType) -> None:
+    """Promote the float32 white point as well as the integration table."""
+
+    shape = SpectralShape(360, 780, 10)
+    spectra = cuda.linspace(0.1, 0.9, len(shape.wavelengths), dtype=cuda.float32)
+
+    def convert(sd: Any) -> Any:
+        return XYZ_to_Lab(sd_to_XYZ(sd, method="Integration", shape=shape) / 100)
+
+    _assert_replay(cuda, convert, spectra, 1 - spectra)
+
+
 @pytest.mark.parametrize("recover", [RGB_to_msds_Smits1999, RGB_to_msds_Gaussian])
 def test_spectral_recovery_cuda_graph(cuda: ModuleType, recover: Callable) -> None:
     """Reuse the basis while switching the minimum and maximum RGB channels."""
@@ -96,4 +110,16 @@ def test_spectral_recovery_cuda_graph(cuda: ModuleType, recover: Callable) -> No
         lambda rgb: recover(rgb, as_array=True),
         cuda.tensor([[0.1, 0.6, 0.3]]),
         cuda.tensor([[0.8, 0.2, 0.5]]),
+    )
+
+
+@pytest.mark.parametrize("convert", [XYZ_to_CAM02UCS, XYZ_to_CAM16UCS])
+def test_colour_appearance_cuda_graph(cuda: ModuleType, convert: Callable) -> None:
+    """Replay the signed response compression in both appearance models."""
+
+    _assert_replay(
+        cuda,
+        convert,
+        cuda.tensor([[0.21, 0.12, 0.05]]),
+        cuda.tensor([[0.08, 0.34, 0.79]]),
     )
