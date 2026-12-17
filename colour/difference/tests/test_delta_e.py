@@ -1502,6 +1502,13 @@ class TestDelta_E_CIE2000:
             ):
                 xp_assert_close(actual, expected, rtol=1e-5, atol=0)
 
+            # Holding either Lab input fixed must leave the other gradient unchanged.
+            for index, expected in enumerate(mixed_gradients):
+                gradient = jax.grad(mixed_objective, argnums=index)
+                for call in (gradient, jax.jit(gradient)):
+                    actual = call(mixed_first, mixed_second)
+                    xp_assert_close(actual, expected, rtol=1e-5, atol=0)
+
         # Tiny positive chroma uses the same convention at an exact match.
         scale = 1e-20 if float_dtype is np.float32 else 1e-160
         first = xp_as_array([50.0, scale, 2 * scale], dtype=float_dtype, xp=xp)

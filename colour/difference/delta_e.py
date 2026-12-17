@@ -961,10 +961,12 @@ def _terms_CIE2000(
     L_1, a_1, b_1 = (first[..., i] for i in range(3))
     L_2, a_2, b_2 = (second[..., i] for i in range(3))
     if differentiate:
-        # Share the masked inputs to the lightness and a* corrections.
+        # Keep the JAX barriers separate. When one Lab input is fixed,
+        # a joint barrier mixes constant and differentiable tangents.
         # Keep b* in the original expression to preserve rounding in the
         # derivative of the squared distance near a match.
-        L_1, a_1, L_2, a_2 = ad.ordered(xp, (L_1, a_1, L_2, a_2))
+        L_1, a_1 = ad.ordered(xp, (L_1, a_1))
+        L_2, a_2 = ad.ordered(xp, (L_2, a_2))
     length = partial(ad.radius, xp) if differentiate else xp.hypot
     C_1, C_2 = length(a_1, b_1), length(a_2, b_2)
 
