@@ -165,6 +165,7 @@ Array API
     is_non_ndarray
     is_numpy_namespace
     is_jax_namespace
+    is_torch_graph_active
     is_torch_namespace
     is_same_array_namespace
     set_array_api_enabled
@@ -227,6 +228,7 @@ Array API
     xp_round
     xp_select
     xp_setxor1d
+    xp_sign
     xp_sinc
     xp_sqrt
     xp_squeeze

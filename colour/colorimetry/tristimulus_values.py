@@ -49,7 +49,7 @@ import typing
 
 import numpy as np
 
-from colour.algebra import lagrange_coefficients, sdiv, sdiv_mode
+from colour.algebra import SpragueInterpolator, lagrange_coefficients, sdiv, sdiv_mode
 from colour.colorimetry import (
     SPECTRAL_SHAPE_DEFAULT,
     MultiSpectralDistributions,
@@ -88,6 +88,8 @@ from colour.utilities import (
     is_jax_namespace,
     is_non_ndarray,
     is_numpy_namespace,
+    is_torch_graph_active,
+    is_torch_namespace,
     optional,
     runtime_warning,
     validate_method,
@@ -147,6 +149,11 @@ _CACHE_SD_TO_XYZ: dict = CACHE_REGISTRY.register_cache(f"{__name__}._CACHE_SD_TO
 
 def _is_cache_safe(a: Any) -> bool:
     """Return whether the specified value can safely key a result cache."""
+
+    # Hashing a CUDA input reads the device back to the host. A result
+    # cached at warmup would also be stale when the graph is replayed.
+    if getattr(a, "is_cuda", False):
+        return False
 
     namespace = getattr(a, "__array_namespace__", None)
     if namespace is not None and is_jax_namespace(namespace()):
@@ -727,8 +734,8 @@ def tristimulus_weighting_factors_integration(
     xp = array_namespace(XYZ_b, S, k)
 
     reference = next((a for a in (XYZ_b, S, k) if is_non_ndarray(a)), XYZ_b)
-    XYZ_b = xp_as_float_array(XYZ_b, xp=xp, like=reference)
-    S = xp_as_float_array(S, xp=xp, like=XYZ_b)
+    XYZ_b = xp_as_float_array(XYZ_b, xp=xp, like=reference, cache_constant=True)
+    S = xp_as_float_array(S, xp=xp, like=XYZ_b, cache_constant=True)
     d_w = cmfs.shape.interval
 
     # normalisation constant k from Y = 100 of perfect diffuser
@@ -942,7 +949,7 @@ def sd_to_XYZ_integration(
         R = xp_matrix_transpose(R, xp=xp)
 
     R = xp_as_float_array(R, xp=xp)
-    A = xp_as_float_array(A, xp=xp, like=R)
+    A = xp_as_float_array(A, xp=xp, like=R, cache_constant=True)
 
     XYZ = from_range_100(xp.matmul(R, A))
 
@@ -2601,7 +2608,11 @@ def wavelength_to_XYZ(
     wavelength = xp_as_float_array(wavelength, xp=xp, like=reference)
 
     shape = cmfs.shape
-    if xp.min(wavelength) < float(shape.start) or xp.max(wavelength) > float(shape.end):
+    torch_sprague = is_torch_namespace(xp) and cmfs.interpolator is SpragueInterpolator
+    capture = torch_sprague and is_torch_graph_active(wavelength, xp=xp)
+    if not capture and (
+        xp.min(wavelength) < float(shape.start) or xp.max(wavelength) > float(shape.end)
+    ):
         error = (
             f'"{wavelength}nm" wavelength is not in '
             f'"[{shape.start}, {shape.end}]" domain!'
@@ -2609,9 +2620,24 @@ def wavelength_to_XYZ(
 
         raise ValueError(error)
 
+    if torch_sprague:
+        # Prepare the same observer tables during warmup and capture. Assigning
+        # values to a CMF object would read a tensor to validate finiteness.
+        domain = xp_as_float_array(
+            cmfs.wavelengths, xp=xp, like=wavelength, cache_constant=True
+        )
+        table = xp_as_float_array(values, xp=xp, like=wavelength, cache_constant=True)
+        interpolator = cmfs.interpolator(domain, table, **cmfs.interpolator_kwargs)
+        if capture:
+            # Sprague masks invalid samples. The extrapolator would select a
+            # variable number of wavelengths with boolean indexing.
+            return interpolator(wavelength)
+
+        return cmfs.extrapolator(interpolator, **cmfs.extrapolator_kwargs)(wavelength)
+
     if not is_numpy_namespace(xp):
         cmfs = cmfs.copy()
-        cmfs.values = xp_as_float_array(cmfs.values, xp=xp, like=wavelength)
+        cmfs.values = xp_as_float_array(values, xp=xp, like=wavelength)
 
     return xp_reshape(
         xp_as_float_array(

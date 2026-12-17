@@ -58,6 +58,7 @@ from colour.utilities import (
     xp_as_float_array,
     xp_degrees,
     xp_radians,
+    xp_sign,
 )
 
 __author__ = "Colour Developers"
@@ -316,9 +317,9 @@ M=np.float64(0.1074367...), H=np.float64(275.5949861...), HC=None)
     # *CAM16* the compression is applied directly to the chromatically
     # adapted *RGB* (no intermediate *HPE* transform).
     F_L_RGB_c = spow(F_L[..., None] * xp.abs(RGB_c) / 100, 0.42)
-    RGB_a = (400 * xp.sign(RGB_c) * F_L_RGB_c) / (27.13 + F_L_RGB_c) + 0.1
+    RGB_a = (400 * xp_sign(RGB_c, xp=xp) * F_L_RGB_c) / (27.13 + F_L_RGB_c) + 0.1
     F_L_RGB_wc = spow(F_L[..., None] * xp.abs(RGB_wc) / 100, 0.42)
-    RGB_aw = (400 * xp.sign(RGB_wc) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
+    RGB_aw = (400 * xp_sign(RGB_wc, xp=xp) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
 
     # Computing the opponent colour dimensions :math:`a` and :math:`b`,
     # same formulation as in *CIECAM02*.
@@ -537,7 +538,7 @@ def CAM16_to_XYZ(
     # Applying forward post-adaptation non-linear response compression
     # to the whitepoint, same form as in *CIECAM02*.
     F_L_RGB_wc = spow(F_L[..., None] * xp.abs(RGB_wc) / 100, 0.42)
-    RGB_aw = (400 * xp.sign(RGB_wc) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
+    RGB_aw = (400 * xp_sign(RGB_wc, xp=xp) * F_L_RGB_wc) / (27.13 + F_L_RGB_wc) + 0.1
 
     # Computing achromatic response :math:`A_w` for the whitepoint,
     # same as in *CIECAM02*.
@@ -640,7 +641,7 @@ def CAM16_to_XYZ(
     # Applying inverse post-adaptation non-linear response compression,
     # same form as in *CIECAM02*.
     RGB_c = (
-        xp.sign(RGB_a - 0.1)
+        xp_sign(RGB_a - 0.1, xp=xp)
         * 100
         / F_L[..., None]
         * spow(

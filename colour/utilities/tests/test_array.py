@@ -170,6 +170,7 @@ from colour.utilities import (
     xp_round,
     xp_select,
     xp_setxor1d,
+    xp_sign,
     xp_sinc,
     xp_sqrt,
     xp_squeeze,
@@ -1214,6 +1215,17 @@ class TestXpGuardedMath:
                 xp_assert_close(
                     gradient, [0.0, 0.0, expected], atol=TOLERANCE_ABSOLUTE_TESTS
                 )
+
+    def test_xp_sign(self, xp: ModuleType) -> None:
+        """Keep NaNs, signed values, precision and device during sign evaluation."""
+
+        a = xp_as_array(
+            [-np.inf, -1.0, -0.0, 0.0, 1.0, np.inf, np.nan], dtype=xp.float32, xp=xp
+        )
+        result = xp_sign(a)
+        xp_assert_equal(result, [-1, -1, 0, 0, 1, 1, np.nan])
+        assert result.dtype == a.dtype
+        assert getattr(result, "device", None) == getattr(a, "device", None)
 
     def test_xp_sqrt(self, xp: ModuleType, request: pytest.FixtureRequest) -> None:
         """Test guarded ``xp_sqrt`` values, broadcasting, devices and gradients."""

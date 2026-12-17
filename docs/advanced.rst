@@ -144,6 +144,23 @@ When dispatch is enabled, **Colour** inspects the input arrays to determine
 which backend to use. Pass a *JAX* array and the computation runs in *JAX*;
 pass a *PyTorch* tensor and it runs in *PyTorch*.
 
+Validation in PyTorch Graphs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Check the input domain before compiling a function or capturing a CUDA
+Graph. Python cannot inspect individual values during replay. Eager calls
+retain their usual exceptions and warnings.
+
+-   :func:`colour.wavelength_to_XYZ` with the standard Sprague interpolator
+    returns NaNs for wavelengths outside the observer's domain during
+    graph execution. :func:`colour.colorimetry.planck_law` returns NaNs
+    for nonpositive wavelengths. Valid samples in the batch still evaluate.
+-   :func:`colour.temperature.CCT_to_xy_CIE_D` and
+    :func:`colour.temperature.CCT_to_xy_Kang2002` evaluate the same
+    polynomials without issuing Python warnings in the graph. Use
+    temperatures from 4000 to 25000 K for CIE D and 1667 to 25000 K
+    for Kang (2002).
+
 Writing Backend-Aware Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -633,6 +650,15 @@ Common Pitfalls
     (``with caching_enable(False): ...``). The cache eliminates repeated
     CPU-to-GPU transfers of module-level matrices and tolerance scalars;
     when debugging unexpected device placement, disable it first.
+
+    When capturing a *PyTorch* CUDA Graph, first warm up spectral
+    integration or recovery with caching enabled. This puts fixed
+    *NumPy* weighting tables and recovery bases on the target device.
+    Keep the cache alive until the last replay. Copy fresh spectra or
+    *RGB* values into the original input tensors before each replay.
+    Capture again if the spectral shape, observer, illuminant or basis
+    changes. Backend tensors supplied as trainable parameters retain
+    their gradients and bypass the constant cache.
 
 5.  **Module-level constants**: Matrices and lookup tables defined at module
     level with ``np.array`` are fine : they stay as *NumPy* arrays. Convert

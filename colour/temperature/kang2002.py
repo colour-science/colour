@@ -36,6 +36,7 @@ from colour.utilities import (
     array_namespace,
     as_float,
     as_float_array,
+    is_torch_graph_active,
     optional,
     tstack,
     usage_warning,
@@ -153,7 +154,9 @@ def CCT_to_xy_Kang2002(CCT: ArrayLike) -> NDArrayFloat:
 
     xp = array_namespace(CCT)
 
-    if xp.any(xp.logical_or(CCT < 1667, CCT > 25000)):
+    if not is_torch_graph_active(CCT, xp=xp) and xp.any(
+        xp.logical_or(CCT < 1667, CCT > 25000)
+    ):
         usage_warning(
             "Correlated colour temperature must be in domain "
             "[1667, 25000], unpredictable results may occur!"

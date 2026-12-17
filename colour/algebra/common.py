@@ -44,6 +44,7 @@ from colour.utilities import (
     xp_as_float_array,
     xp_eigh,
     xp_matrix_transpose,
+    xp_sign,
 )
 
 __author__ = "Colour Developers"
@@ -401,7 +402,7 @@ def sdiv(a: ArrayLike, b: ArrayLike) -> NDArrayFloat:
                 xp.isfinite(a)
                 & xp.isfinite(b)
                 & (b != 0)
-                & (xp.abs(a) > xp.finfo(a.dtype).max * xp.minimum(xp.abs(b), 1))
+                & (xp.abs(a) > xp.finfo(a.dtype).max * xp.clip(xp.abs(b), max=1))
             )
         ):
             runtime_warning('"sdiv" encountered an overflowing division.')
@@ -410,7 +411,7 @@ def sdiv(a: ArrayLike, b: ArrayLike) -> NDArrayFloat:
         """Divide finite lanes without recording invalid inactive operations."""
 
         finite = xp.isfinite(a) & xp.isfinite(b) & (b != 0)
-        within_limit = xp.abs(a) <= xp.finfo(a.dtype).max * xp.minimum(xp.abs(b), 1)
+        within_limit = xp.abs(a) <= xp.finfo(a.dtype).max * xp.clip(xp.abs(b), max=1)
         valid = finite & within_limit
         result = xp.where(valid, a, 0) / xp.where(valid, b, 1)
         if limit:
@@ -421,7 +422,7 @@ def sdiv(a: ArrayLike, b: ArrayLike) -> NDArrayFloat:
                 & ((b == 0) | xp.isinf(a) | (finite & ~within_limit))
                 & (~(xp.isinf(a) & xp.isinf(b)))
             )
-            sign = xp.sign(a) * xp.where(xp.signbit(b), -1, 1)
+            sign = xp_sign(a, xp=xp) * xp.where(xp.signbit(b), -1, 1)
             result = xp.where(overflow, sign * xp.finfo(a.dtype).max, result)
         return result
 
@@ -653,10 +654,10 @@ def spow(a: ArrayLike, p: ArrayLike) -> DTypeFloat | NDArrayFloat:
 
     # ``a == 0`` is replaced by ``1.0`` in the base before exponentiation
     # to keep the unconditional ``base ** p`` clean of ``NaN`` / ``inf``
-    # warnings on every backend; the ``xp.sign(a)`` factor zeroes the
+    # warnings on every backend; the sign factor zeroes the
     # zero-base contribution back out.
     base = xp.where(a == 0, 1.0, xp.abs(a))
-    a_p = xp.sign(a) * base**p
+    a_p = xp_sign(a, xp=xp) * base**p
     a_p = xp.where((a == 0) & (p == 1), a, a_p)
 
     return as_float(a_p)

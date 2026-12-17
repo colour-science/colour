@@ -41,9 +41,11 @@ from colour.utilities import (
     is_gradient_tracked,
     is_jax_namespace,
     is_non_ndarray,
+    is_torch_graph_active,
     xp_as_float_array,
     xp_log,
     xp_reshape,
+    xp_sign,
     xp_squeeze,
 )
 from colour.utilities.common import attest
@@ -160,9 +162,16 @@ def planck_law(
     c2 = xp_as_float_array(c2, xp=xp, like=l)
     n = xp_as_float_array(n, xp=xp, like=l)
 
-    attest(xp.all(l > 0), "Wavelengths must be positive real numbers!")
-
     l = xp_reshape(l, (-1,), xp=xp)[..., None]  # noqa: E741
+    valid = None
+    if is_torch_graph_active(l, xp=xp):
+        # Do not let an invalid wavelength contaminate temperature gradients
+        # shared by the rest of the batch. Mask the result after evaluation.
+        valid = l > 0
+        l = xp.where(valid, l, 1.0)  # noqa: E741
+    else:
+        attest(xp.all(l > 0), "Wavelengths must be positive real numbers!")
+
     t = xp_reshape(t, (-1,), xp=xp)[None, ...]
 
     # Exact binary scaling keeps visible-wavelength powers and their
@@ -196,11 +205,13 @@ def planck_law(
         - log(xp.pi)
     )
     p_tail = (
-        xp.where(c1 == 0, c1, xp.sign(c1))
+        xp.where(c1 == 0, c1, xp_sign(c1, xp=xp))
         * xp.exp(log_factor - 5 * xp.log(l_tail) - exponent_tail)
         / -xp.expm1(-exponent_tail)
     )
     p = xp.where(wien_tail, p_tail, p_regular)
+    if valid is not None:
+        p = xp.where(valid, p, float("nan"))
 
     return as_float(xp_squeeze(p, xp=xp))
 

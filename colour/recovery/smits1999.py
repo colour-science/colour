@@ -213,7 +213,7 @@ def RGB_to_msds_Smits1999(
     RGB = xp_atleast_2d(xp_reshape(RGB, (-1, 3), xp=xp), xp=xp)
 
     label_to_index = {label: index for index, label in enumerate(basis.labels)}
-    basis_values = xp_as_float_array(basis.values, xp=xp, like=RGB)
+    basis_values = xp_as_float_array(basis.values, xp=xp, like=RGB, cache_constant=True)
 
     # *Smits (1999)* decomposes any *RGB* into three basis spectra
     # weighted by the sorted ``(min, mid, max)`` channel deltas. The
