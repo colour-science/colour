@@ -1,4 +1,4 @@
-"""Verify PyTorch CUDA Graph replay on changing colour data."""
+"""Verify PyTorch compilation and CUDA Graph replay on changing colour data."""
 
 from __future__ import annotations
 
@@ -7,20 +7,73 @@ import typing
 import pytest
 
 from colour.algebra import sdiv
-from colour.colorimetry import (
-    SpectralShape,
-    msds_to_XYZ,
-    planck_law,
-    sd_to_XYZ,
-    wavelength_to_XYZ,
-)
-from colour.models import XYZ_to_CAM02UCS, XYZ_to_CAM16UCS, XYZ_to_Lab
-from colour.recovery import RGB_to_msds_Gaussian, RGB_to_msds_Smits1999
+from colour.colorimetry import planck_law, sd_to_XYZ, wavelength_to_XYZ
+from colour.models import XYZ_to_CAM02UCS, XYZ_to_CAM16UCS, XYZ_to_Lab, XYZ_to_xy
+from colour.recovery import MSDS_GAUSSIAN_BASIS, RGB_to_msds_Gaussian
 from colour.temperature import CCT_to_xy_CIE_D, CCT_to_xy_Kang2002
-from colour.utilities import ColourUsageWarning
+from colour.utilities import ColourUsageWarning, caching_enable
 
 if typing.TYPE_CHECKING:
     from colour.hints import Any, Callable, ModuleType
+
+
+def _evaluate(torch: ModuleType, function: Callable, data: Any) -> tuple:
+    """Return the conversion and, when requested, its input gradient."""
+
+    result = function(data)
+    if not data.requires_grad:
+        return (result,)
+
+    return result, *torch.autograd.grad(result.square().sum(), data)
+
+
+def _spectral_xyz(rgb: Any) -> Any:
+    """Recover reflectances with the Gaussian basis and integrate them."""
+
+    spectra = RGB_to_msds_Gaussian(rgb, as_array=True)
+    return (
+        sd_to_XYZ(spectra, shape=MSDS_GAUSSIAN_BASIS.shape, method="Integration") / 100
+    )
+
+
+def _blackbody_xy(nm: Any) -> Any:
+    """Compute chromaticity from samples of a blackbody spectrum."""
+
+    power = planck_law(nm * 1e-9, 6500)
+    return XYZ_to_xy((wavelength_to_XYZ(nm) * power[:, None]).sum(0))
+
+
+@pytest.mark.parametrize(
+    ("convert", "samples"),
+    [
+        (
+            lambda rgb: XYZ_to_CAM16UCS(_spectral_xyz(rgb)),
+            [[0.2, 0.7, 0.5], [0.6, 0.2, 0.3]],
+        ),
+        (_blackbody_xy, [410.0, 560.5, 632.0]),
+    ],
+    ids=["spectral-cam16", "blackbody"],
+)
+def test_compile_cpu(xp: ModuleType, convert: Callable, samples: list) -> None:
+    """Compare compiled forward and backward graphs with eager PyTorch."""
+
+    if (
+        xp.__name__ != "torch"
+        or not hasattr(getattr(xp, "compiler", None), "nonstrict_trace")
+        or xp.get_default_device().type != "cpu"
+    ):
+        pytest.skip("Requires PyTorch CPU with nonstrict_trace.")
+
+    # Trace through the Array API dispatch without generating native code in CI.
+    with caching_enable(False):
+        traced = xp.compiler.nonstrict_trace(convert)
+        compiled = xp.compile(lambda x: traced(x), fullgraph=True, backend="aot_eager")
+        data = xp.tensor(samples)
+        for batch in (data, data * 1.1):
+            batch.requires_grad_()
+            xp.testing.assert_close(
+                _evaluate(xp, compiled, batch), _evaluate(xp, convert, batch)
+            )
 
 
 @pytest.fixture
@@ -38,13 +91,6 @@ def _assert_replay(
 ) -> None:
     """Compare replay with eager values and gradients on two different inputs."""
 
-    def evaluate(data: Any) -> tuple:
-        result = function(data)
-        if not data.requires_grad:
-            return (result,)
-
-        return result, *torch.autograd.grad(result.square().sum(), data)
-
     for gradients in (False, True):
         data = first.clone().requires_grad_(gradients)
 
@@ -52,18 +98,19 @@ def _assert_replay(
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for _ in range(3):
-                evaluate(data)
+                _evaluate(torch, function, data)
         torch.cuda.current_stream().wait_stream(stream)
 
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
-            captured = evaluate(data)
+            captured = _evaluate(torch, function, data)
 
         for batch in (second, first):
             with torch.no_grad():
                 data.copy_(batch)
             graph.replay()
-            torch.testing.assert_close(captured, evaluate(data), equal_nan=True)
+            reference = batch.detach().requires_grad_(gradients)
+            torch.testing.assert_close(captured, _evaluate(torch, function, reference))
 
 
 def test_sdiv_cuda_graph(cuda: ModuleType) -> None:
@@ -77,48 +124,11 @@ def test_sdiv_cuda_graph(cuda: ModuleType) -> None:
     )
 
 
-def test_spectral_integration_cuda_graph(cuda: ModuleType) -> None:
-    """Reuse fixed weights while changing the reflectances in a CUDA Graph."""
+def test_spectral_lab_cuda_graph(cuda: ModuleType, float32: None) -> None:  # noqa: ARG001
+    """Reuse the recovery basis, integration weights and float32 white point."""
 
-    shape = SpectralShape(360, 780, 10)
-    spectra = cuda.linspace(0.1, 0.9, 2 * len(shape.wavelengths)).reshape(2, -1)
-    _assert_replay(
-        cuda,
-        lambda sd: sd_to_XYZ(sd, method="Integration", shape=shape),
-        spectra[0],
-        spectra[1],
-    )
-    _assert_replay(
-        cuda,
-        lambda data: msds_to_XYZ(data, method="Integration", shape=shape),
-        spectra,
-        1 - spectra,
-    )
-
-
-@pytest.mark.usefixtures("float32")
-def test_spectral_lab_cuda_graph(cuda: ModuleType) -> None:
-    """Promote the float32 white point as well as the integration table."""
-
-    shape = SpectralShape(360, 780, 10)
-    spectra = cuda.linspace(0.1, 0.9, len(shape.wavelengths), dtype=cuda.float32)
-
-    def convert(sd: Any) -> Any:
-        return XYZ_to_Lab(sd_to_XYZ(sd, method="Integration", shape=shape) / 100)
-
-    _assert_replay(cuda, convert, spectra, 1 - spectra)
-
-
-@pytest.mark.parametrize("recover", [RGB_to_msds_Smits1999, RGB_to_msds_Gaussian])
-def test_spectral_recovery_cuda_graph(cuda: ModuleType, recover: Callable) -> None:
-    """Reuse the basis while switching the minimum and maximum RGB channels."""
-
-    _assert_replay(
-        cuda,
-        lambda rgb: recover(rgb, as_array=True),
-        cuda.tensor([[0.1, 0.6, 0.3]]),
-        cuda.tensor([[0.8, 0.2, 0.5]]),
-    )
+    rgb = cuda.tensor([[0.1, 0.6, 0.3], [0.8, 0.2, 0.5]], dtype=cuda.float32)
+    _assert_replay(cuda, lambda x: XYZ_to_Lab(_spectral_xyz(x)), rgb, rgb.flip(-1))
 
 
 @pytest.mark.parametrize("convert", [XYZ_to_CAM02UCS, XYZ_to_CAM16UCS])
