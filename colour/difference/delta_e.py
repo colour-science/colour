@@ -57,6 +57,8 @@ from operator import truediv
 import numpy as np
 
 if typing.TYPE_CHECKING:
+    from types import EllipsisType
+
     from colour.hints import (
         Domain1,
         Domain100,
@@ -1371,8 +1373,8 @@ class DeltaE_Specification_CIE2000(MixinDataclassArithmetic):
 
     Notes
     -----
-    -   Enabling the ``textiles`` parameter modifies the parametric weighting
-        factors and therefore directly affects the returned component values.
+    -   The returned components include the selected preset or custom
+        parametric factors.
     """
 
     dE: NDArrayFloat | None = field(default_factory=lambda: None)
@@ -1388,6 +1390,9 @@ def delta_E_CIE2000(
     textiles: bool = ...,
     *,
     additional_data: Literal[False] = False,
+    k_L: float = ...,
+    k_C: float = ...,
+    k_H: float = ...,
 ) -> NDArrayFloat: ...
 
 
@@ -1398,14 +1403,21 @@ def delta_E_CIE2000(
     textiles: bool = ...,
     *,
     additional_data: Literal[True],
+    k_L: float = ...,
+    k_C: float = ...,
+    k_H: float = ...,
 ) -> DeltaE_Specification_CIE2000: ...
 
 
 def delta_E_CIE2000(
     Lab_1: Domain100,
     Lab_2: Domain100,
-    textiles: bool = False,
+    textiles: bool | EllipsisType = ...,
     additional_data: bool = False,
+    *,
+    k_L: float | None = None,
+    k_C: float | None = None,
+    k_H: float | None = None,
 ) -> NDArrayFloat | DeltaE_Specification_CIE2000:
     """
     Compute the colour difference :math:`\\Delta E_{00}` between two specified
@@ -1418,16 +1430,25 @@ def delta_E_CIE2000(
     Lab_2
         *CIE L\\*a\\*b\\** colourspace array 2.
     textiles
-        Textiles application specific parametric factors.
-        :math:`k_L=2,\\ k_C=k_H=1` weights are used instead of
-        :math:`k_L=k_C=k_H=1`.
+        Use :math:`k_L=2,\\ k_C=k_H=1` for textiles. With ``False`` or
+        no arguments beyond the two colours, all three factors are one.
     additional_data
         Whether to output additional data.
+    k_L, k_C, k_H
+        Positive, finite lightness, chroma and hue factors. Supply all three
+        together and omit ``textiles``, even when it would be ``False``.
+        The factors are fixed scalars for both Lab gradients.
 
     Returns
     -------
     :class:`numpy.ndarray` or :class:`DeltaE_Specification_CIE2000`
         Colour difference :math:`\\Delta E_{00}`.
+
+    Raises
+    ------
+    ValueError
+        If factors are missing, non-positive, non-finite or
+        combined with an explicit ``textiles`` argument.
 
     Notes
     -----
@@ -1501,6 +1522,9 @@ dH=np.float64(0.0022239...))
 dL=np.float64(0.8335333...), dC=np.float64(0.1135407...), \
 dH=np.float64(0.0022239...))
 
+    >>> delta_E_CIE2000(Lab_1, Lab_2, k_L=1.5, k_C=2, k_H=0.75)  # doctest: +ELLIPSIS
+    np.float64(1.1128308...)
+
     The one-sided slope of squared colour difference grows without bound for
     this neutral-blue pair as the perturbation approaches zero:
 
@@ -1525,16 +1549,47 @@ dH=np.float64(0.0022239...))
     ['24.436911', '24.436911', '23.136137']
     """
 
-    k_L = 2 if textiles else 1
-    values = evaluate(_CIE2000, Lab_1, Lab_2, k_L, distance_only=not additional_data)
+    if k_L is None and k_C is None and k_H is None:
+        factors = (2 if textiles is not ... and textiles else 1, 1, 1)
+    else:
+        if textiles is not ...:
+            message = 'Omit "textiles" when specifying custom CIEDE2000 factors.'
+            raise ValueError(message)
+        factors = (
+            _CIE2000_factor("k_L", k_L),
+            _CIE2000_factor("k_C", k_C),
+            _CIE2000_factor("k_H", k_H),
+        )
+
+    values = evaluate(
+        _CIE2000, Lab_1, Lab_2, *factors, distance_only=not additional_data
+    )
     return DeltaE_Specification_CIE2000(*values) if additional_data else values[0]
+
+
+def _CIE2000_factor(name: str, value: float | None) -> float:
+    """Validate a fixed CIEDE2000 parametric factor."""
+    if value is None:
+        message = 'Specify all three CIEDE2000 factors "k_L", "k_C" and "k_H".'
+        raise ValueError(message)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, np.integer, np.floating))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        message = f'"{name}" must be a positive, finite scalar.'
+        raise ValueError(message)
+    return float(value)
 
 
 def _CIE2000(
     xp: typing.Any,
     first: typing.Any,
     second: typing.Any,
-    k_L: int,
+    k_L: float,
+    k_C: float,
+    k_H: float,
     *,
     differentiate: bool,
     widened_chroma: bool = False,
@@ -1553,8 +1608,10 @@ def _CIE2000(
         (R_T, _),
     ) = attributes
     dL = delta_L_p / (k_L * S_L)
-    dC = delta_C_p / S_C
-    dH = delta_H_p / S_H
+    chroma_scale = S_C if k_C == 1 else k_C * S_C
+    hue_scale = S_H if k_H == 1 else k_H * S_H
+    dC = delta_C_p / chroma_scale
+    dH = delta_H_p / hue_scale
     length = partial(ad.radius, xp) if differentiate else xp.hypot
     # Delta E squared = dL**2 + dC**2 + dH**2 + R_T*dC*dH.
     # Completing the square gives (dC + R_T*dH/2)**2 + dH**2*(1 - R_T**2/4)
@@ -1573,8 +1630,12 @@ def _CIE2000(
         distance = xp.where(fallback, scaled, direct)
     if differentiate:
         delta_a, delta_b, smaller_chroma, scale_difference = cartesian
+        if k_C != 1 or k_H != 1:
+            # Factor k_H*S_H - k_C*S_C to retain the small difference
+            # near neutral even when both unscaled weights round to one.
+            scale_difference = k_H * scale_difference + (k_H - k_C) * S_C
         close = _cartesian_gradient_mask(
-            xp, (delta_a, delta_b), smaller_chroma, S_H, scale_difference
+            xp, (delta_a, delta_b), smaller_chroma, hue_scale, scale_difference
         )
         if not all_eager(xp, ~close):
             distance = ad.cartesian_distance(
@@ -1583,7 +1644,7 @@ def _CIE2000(
                 (dL, dC, dH),
                 (delta_a, delta_b),
                 close,
-                (S_C, S_H),
+                (chroma_scale, hue_scale),
                 scale_difference,
                 R_T,
             )

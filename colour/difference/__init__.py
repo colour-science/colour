@@ -41,6 +41,7 @@ Melgosa_CIEDE2000_Workshop-July4.pdf
 
 from __future__ import annotations
 
+import inspect
 import typing
 from typing import overload
 
@@ -50,6 +51,7 @@ if typing.TYPE_CHECKING:
 from colour.utilities import (
     CanonicalMapping,
     filter_kwargs,
+    usage_warning,
     validate_method,
 )
 
@@ -246,6 +248,10 @@ def delta_E(
     c
         {:func:`colour.difference.delta_E_CMC`},
         *Chroma* weighting factor.
+    k_L, k_C, k_H
+        {:func:`colour.difference.delta_E_CIE2000`},
+        Custom lightness, chroma and hue factors. Supply all three
+        together and omit ``textiles``.
     l
         {:func:`colour.difference.delta_E_CMC`},
         *Lightness* weighting factor.
@@ -291,6 +297,11 @@ def delta_E(
         argument, this will raise an exception in the
         :func:`colour.delta_E` definition.
 
+        If the selected method does not accept a keyword argument passed
+        directly to :func:`colour.delta_E`, the dispatcher ignores it and
+        issues a warning listing the supported keywords. A future release
+        may raise an error instead.
+
     Returns
     -------
     :class:`numpy.ndarray` or :class:`DeltaE_Specification`
@@ -315,6 +326,8 @@ def delta_E(
     np.float64(1.6709303...)
     >>> delta_E(a, b, method="CIE 2000")  # doctest: +ELLIPSIS
     np.float64(1.6709303...)
+    >>> delta_E(a, b, method="CIE 2000", k_L=2, k_C=1, k_H=1)  # doctest: +ELLIPSIS
+    np.float64(0.8412338...)
     >>> delta_E(a, b, method="CIE 1976")  # doctest: +ELLIPSIS
     np.float64(2.7335037...)
     >>> delta_E(a, b, method="CIE 1994")  # doctest: +ELLIPSIS
@@ -348,11 +361,21 @@ def delta_E(
 
     function = DELTA_E_METHODS[method]
 
-    # Layer 1: filter direct kwargs by target function signature
+    # Method-specific arguments take precedence over direct keywords.
+    method_kwargs = kwargs.pop(function.__name__, {})
     filtered_kwargs = filter_kwargs(function, **kwargs)
-
-    # Layer 2: merge in function-name-keyed dict (overrides)
-    filtered_kwargs.update(kwargs.get(function.__name__, {}))
+    unused = ", ".join(f'"{key}"' for key in kwargs if key not in filtered_kwargs)
+    if unused:
+        # The dispatcher supplies both colours and reserves "method" for itself.
+        parameters = tuple(inspect.signature(function).parameters)[2:]
+        supported = ", ".join(f'"{key}"' for key in parameters if key != "method")
+        usage_warning(
+            f'"{function.__name__}" does not use {unused}. '
+            f"You can pass {supported} by keyword. "
+            "A future release may reject unsupported keyword arguments.",
+            stacklevel=4,
+        )
+    filtered_kwargs.update(method_kwargs)
 
     return function(a, b, additional_data=additional_data, **filtered_kwargs)
 

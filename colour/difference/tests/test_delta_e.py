@@ -28,6 +28,7 @@ from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.difference import _delta_e_derivatives as ad
 from colour.difference import _delta_e_evaluation as evaluation
 from colour.difference import (
+    delta_E,
     delta_e,
     delta_E_CIE1976,
     delta_E_CIE1994,
@@ -39,6 +40,7 @@ from colour.difference import (
 )
 from colour.difference.delta_e import intermediate_attributes_CIE2000
 from colour.utilities import (
+    ColourUsageWarning,
     array_namespace,
     as_ndarray,
     caching_enable,
@@ -946,6 +948,90 @@ class TestDelta_E_CIE2000:
             jumps = lower - upper
             xp_assert_close(jumps / jumps[-1], xp.ones_like(jumps), rtol=0.005)
             assert bool(xp.all(jumps > 1))
+
+    def test_delta_E_CIE2000_factors(self, xp: ModuleType, float_dtype: type) -> None:
+        """Weight all components, including the chroma-hue rotation term."""
+
+        first = xp_as_array([50, 2.6772, -79.7751], dtype=float_dtype, xp=xp)
+        second = xp_as_array([53, 0, -82.7485], dtype=float_dtype, xp=xp)
+        terms = intermediate_attributes_CIE2000(first, second)
+        S_L, S_C, S_H, dL, dC, dH, R_T = terms.values
+        L, C, H = dL / S_L / 1.5, dC / S_C / 2, dH / S_H / 0.75
+        expected = xp.sqrt(L**2 + C**2 + H**2 + R_T * C * H)
+        result = delta_E_CIE2000(
+            first, second, k_L=1.5, k_C=2, k_H=0.75, additional_data=True
+        )
+        for actual, target in zip(result.values, (expected, L, C, H), strict=True):
+            assert actual.dtype == first.dtype
+            xp_assert_close(actual, target, rtol=2e-6)
+
+        factors = {"k_L": 1.5, "k_C": 2, "k_H": 0.75}
+        xp_assert_close(
+            delta_E(first, second, method="CIE 2000", **factors), expected, rtol=2e-6
+        )
+        xp_assert_close(
+            delta_E(first, second, method="cie2000", delta_E_CIE2000=factors),
+            expected,
+            rtol=2e-6,
+        )
+
+    def test_delta_E_CIE2000_presets(self) -> None:
+        """Require complete factors and keep the textile preset exclusive."""
+
+        a = np.array([45.0, 8.0, 3.0])
+        b = np.array([47.0, 9.0, 5.0])
+        textiles = delta_E_CIE2000(a, b, textiles=True)
+        xp_assert_close(delta_E_CIE2000(a, b, k_L=2, k_C=1, k_H=1), textiles)
+        xp_assert_close(delta_E(a, b, k_L=2, k_C=1, k_H=1), textiles)
+        xp_assert_close(delta_E_CIE2000(a, b, False), delta_E_CIE2000(a, b))
+        for preset in (False, True):
+            with pytest.raises(ValueError, match="textiles"):
+                delta_E_CIE2000(a, b, preset, k_L=1, k_C=1, k_H=1)
+            with pytest.raises(ValueError, match="textiles"):
+                delta_E(a, b, textiles=preset, k_L=2, k_C=1, k_H=1)
+        with pytest.raises(ValueError, match="all three"):
+            delta_E(a, b, k_L=2, k_C=1)
+        with pytest.raises(ValueError, match="all three"):
+            delta_E_CIE2000(a, b, k_H=2)
+        for invalid in (0, -1, np.inf, np.nan):
+            with pytest.raises(ValueError, match="k_H"):
+                delta_E_CIE2000(a, b, k_L=1, k_C=1, k_H=invalid)
+
+        with pytest.warns(
+            ColourUsageWarning,
+            match=(
+                'delta_E_CIE2000.*"kL", "kC", "kH".*'
+                '"textiles", "additional_data", "k_L", "k_C", "k_H" by keyword'
+            ),
+        ):
+            result = delta_E(a, b, kL=2, kC=3, kH=4)
+        xp_assert_close(result, delta_E_CIE2000(a, b))
+
+    def test_delta_E_CIE2000_factor_gradients(
+        self, autodiff: Callable, float_dtype: type
+    ) -> None:
+        """Check both Lab gradients with unequal factors and near neutral."""
+
+        autodiff(
+            partial(delta_E_CIE2000, k_L=1.5, k_C=2, k_H=0.75),
+            [52.0, 4.0, -31.0],
+            [56.0, -2.0, -27.0],
+        )
+
+        # Near neutral, G rounds to 0.5 and both scales round to one.
+        # Equal factors halve the distance and slopes. For a purely
+        # radial displacement only k_C matters, even when k_H differs.
+        step = 1e-20 if float_dtype is np.float32 else 1e-100
+        for a, b, k_H in (
+            ([50.0, step, 2 * step], [50.0, 2 * step, 2 * step], 2),
+            ([50.0, -3 * step, 0.0], [50.0, -2 * step, 0.0], 3),
+        ):
+            value, (first, second), _ = autodiff(
+                partial(delta_E_CIE2000, k_L=1, k_C=2, k_H=k_H), a, b, check=False
+            )
+            xp_assert_close(value, 0.75 * step, rtol=2e-6, atol=0)
+            xp_assert_close(first[1], -0.75, rtol=2e-6)
+            xp_assert_close(second[1], 0.75, rtol=2e-6)
 
     def test_n_dimensional_delta_E_CIE2000(self, xp: ModuleType) -> None:
         """
