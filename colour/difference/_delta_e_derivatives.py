@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
-import importlib
 import math
-from functools import cache
-from typing import TYPE_CHECKING, Any
+import sys
+from typing import TYPE_CHECKING, Any, cast
 
+from colour.difference._delta_e_evaluation import ordered, with_partials
 from colour.utilities import (
     is_jax_namespace,
     is_torch_namespace,
@@ -17,100 +17,59 @@ from colour.utilities import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from colour.hints import (
+        NDArrayBoolean,
+        NDArrayFloat,
+        NDArrayInt,
+        ProtocolArrayNamespace,
+    )
 
 
-def ordered(xp: Any, values: Any) -> Any:
-    """Keep XLA from recomputing shared terms or reassociating scaled ratios."""
-    if is_jax_namespace(xp):
-        return importlib.import_module("jax").lax.optimization_barrier(values)
-    return values
+__author__ = "Colour Developers"
+__copyright__ = "Copyright 2013 Colour Developers"
+__license__ = "BSD-3-Clause - https://opensource.org/licenses/BSD-3-Clause"
+__maintainer__ = "Colour Developers"
+__email__ = "colour-developers@colour-science.org"
+__status__ = "Production"
+
+__all__ = [
+    "cartesian_distance",
+    "chroma_root",
+    "diagnostic_inputs",
+    "hue_degrees",
+    "hue_difference",
+    "quotient",
+    "radial_difference",
+    "radius",
+    "rotation",
+    "working_precision",
+]
 
 
-@cache
-def _jax_partials() -> Callable:
-    jax = importlib.import_module("jax")
-
-    @jax.custom_jvp
-    def with_partials(value: Any, _operands: tuple, _partials: tuple) -> Any:
-        return value
-
-    @with_partials.defjvp
-    def jvp(primals: tuple, tangents: tuple) -> tuple:
-        value, _, partials = primals
-        _, directions, _ = tangents
-        return value, sum(p * d for p, d in zip(partials, directions, strict=True))
-
-    return with_partials
+type _Pair = tuple[NDArrayFloat, NDArrayFloat]
+type _Cartesian = tuple[NDArrayFloat, NDArrayFloat, NDArrayFloat, NDArrayFloat]
 
 
-@cache
-def _torch_partials() -> Callable:
-    torch = importlib.import_module("torch")
-
-    class WithPartials(torch.autograd.Function):
-        generate_vmap_rule = True
-
-        @staticmethod
-        def forward(value: Any, *_args: Any) -> Any:
-            return value.clone()
-
-        @staticmethod
-        def setup_context(ctx: Any, inputs: tuple, output: Any) -> None:
-            ctx.output_dtype = output.dtype
-            count = (len(inputs) - 1) // 2
-            partials = inputs[count + 1 :]
-            ctx.save_for_forward(*partials)
-            ctx.save_for_backward(*partials)
-
-        @staticmethod
-        def backward(ctx: Any, gradient: Any) -> tuple:
-            partials = ctx.saved_tensors
-            return (None, *(gradient * p for p in partials), *(None for _ in partials))
-
-        @staticmethod
-        def jvp(ctx: Any, _: Any, *directions: Any) -> Any:
-            tangent: Any = sum(
-                p * d for p, d in zip(ctx.saved_tensors, directions, strict=False)
-            )
-            return tangent.to(ctx.output_dtype)
-
-    return WithPartials.apply
-
-
-def constant(xp: Any, value: Any) -> Any:
-    """Hold an operand constant when providing its derivative separately."""
-    if is_jax_namespace(xp):
-        return importlib.import_module("jax").lax.stop_gradient(value)
-    return value.detach()
-
-
-def with_partials(xp: Any, value: Any, operands: tuple, partials: tuple) -> Any:
-    """Supply local Cartesian partials of a value to the active AD backend."""
-    if is_jax_namespace(xp):
-        jax = importlib.import_module("jax")
-        return _jax_partials()(
-            jax.lax.stop_gradient(value), operands, ordered(xp, partials)
-        )
-    if is_torch_namespace(xp):
-        return _torch_partials()(value.detach(), *operands, *partials)
-    return value
-
-
-def quotient(xp: Any, x: Any, y: Any) -> Any:
+def quotient(
+    xp: ProtocolArrayNamespace, x: NDArrayFloat, y: NDArrayFloat
+) -> NDArrayFloat:
     """Differentiate the denominator without first forming its square."""
     value = x / y
     return with_partials(xp, value, (x, y), (1 / y, -ordered(xp, value) / y))
 
 
-def radius(xp: Any, x: Any, y: Any) -> Any:
+def radius(
+    xp: ProtocolArrayNamespace, x: NDArrayFloat, y: NDArrayFloat
+) -> NDArrayFloat:
     """Evaluate the norm and its unit-vector derivative away from the origin."""
     value = xp.hypot(x, y)
     safe = xp.where(value == 0, 1, value)
     return with_partials(xp, value, (x, y), (x / safe, y / safe))
 
 
-def hue_degrees(xp: Any, a: Any, b: Any, radius: Any) -> Any:
+def hue_degrees(
+    xp: ProtocolArrayNamespace, a: NDArrayFloat, b: NDArrayFloat, radius: NDArrayFloat
+) -> NDArrayFloat:
     """Evaluate polar hue with an inverse radius in the Cartesian partials."""
     zero = (a == 0) & (b == 0)
     x = xp.where(zero, 1, a)
@@ -120,7 +79,7 @@ def hue_degrees(xp: Any, a: Any, b: Any, radius: Any) -> Any:
     return xp.where(zero, 0, angle * (180 / math.pi) % 360)
 
 
-def root_logs(xp: Any, chroma: Any) -> tuple:
+def _root_logs(xp: ProtocolArrayNamespace, chroma: NDArrayFloat) -> _Pair:
     """Return log(f) and log(f') for f = sqrt(C**7 / (C**7 + 25**7))."""
     safe = xp.where(chroma == 0, 25, chroma)
     t = safe / 25
@@ -138,25 +97,50 @@ def root_logs(xp: Any, chroma: Any) -> tuple:
     )
 
 
-def chroma_root(xp: Any, chroma: Any) -> Any:
+def chroma_root(xp: ProtocolArrayNamespace, chroma: NDArrayFloat) -> NDArrayFloat:
     """Evaluate the seventh-power root and its representable derivative."""
-    log_value, log_slope = root_logs(xp, chroma)
+    log_value, log_slope = _root_logs(xp, chroma)
     value = xp.where(chroma == 0, 0, xp.exp(log_value))
     slope = xp.where(chroma == 0, 0, xp.exp(log_slope))
     return with_partials(xp, value, (chroma,), (slope,))
 
 
 def hue_difference(
-    xp: Any,
-    coordinates: tuple,
-    unit_vectors: tuple,
-    roots: tuple,
-    value: Any,
-    orientation: Any,
+    xp: ProtocolArrayNamespace,
+    coordinates: _Cartesian,
+    unit_vectors: _Cartesian,
+    roots: _Pair,
+    value: NDArrayFloat,
     *,
+    orientation: NDArrayInt,
     signed: bool,
-) -> Any:
-    """Differentiate the half-angle chord using the two unit hue vectors."""
+) -> NDArrayFloat:
+    """
+    Differentiate the half-angle chord using the two unit hue vectors.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    coordinates, unit_vectors
+        Chromatic coordinates in Lab units and normalized hue vectors,
+        respectively. Both groups are ordered first a*, first b*, second a*,
+        second b*, using adjusted coordinates for CIEDE2000. All arrays
+        broadcast to the colour-pair shape.
+    roots
+        Square roots of the first and second chroma magnitudes in that order.
+    value
+        Computed hue difference, in Lab units, in the colour-pair shape.
+    orientation
+        Sign of the cross product of the two chromatic vectors.
+    signed
+        Whether to differentiate the signed rather than unsigned chord.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Hue difference with its Cartesian partials.
+    """
     u1, v1, u2, v2 = ordered(xp, unit_vectors)
     # The Lab partials point perpendicular to the mean hue. For nearby
     # hues rotate their sum. For distant hues their difference gives
@@ -176,17 +160,41 @@ def hue_difference(
 
 
 def rotation(
-    xp: Any,
-    coordinates: tuple,
-    unit_vectors: tuple,
-    radii: tuple,
-    mean_chroma: Any,
-    mean_hue: Any,
-) -> Any:
-    """Include the inverse radius before rounding the tiny angular derivative."""
+    xp: ProtocolArrayNamespace,
+    coordinates: _Cartesian,
+    unit_vectors: _Cartesian,
+    radii: _Pair,
+    *,
+    mean_chroma: NDArrayFloat,
+    mean_hue: NDArrayFloat,
+    neutral: NDArrayBoolean,
+) -> NDArrayFloat:
+    """
+    Include the inverse radius before rounding the tiny angular derivative.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    coordinates, unit_vectors
+        Adjusted chromatic coordinates in Lab units and normalized hue
+        vectors. Each group is ordered first a*, first b*, second a*, second b*.
+    radii
+        First and second adjusted chroma in Lab units.
+    mean_chroma, mean_hue
+        Mean adjusted chroma in Lab units and mean hue in degrees.
+    neutral
+        Mask for pairs with at least one neutral colour. All operands
+        broadcast to the colour-pair shape.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Unitless rotation term with its Cartesian partials.
+    """
     u1, v1, u2, v2 = unit_vectors
     r1, r2 = radii
-    log_f, log_df = root_logs(xp, mean_chroma)
+    log_f, log_df = _root_logs(xp, mean_chroma)
     chroma_root = xp.where(mean_chroma == 0, 0, xp.exp(log_f))
     z = (mean_hue - 275) / 25
     z_squared = z**2
@@ -200,6 +208,8 @@ def rotation(
     log_z = xp.log(xp.where(z == 0, 1, xp.abs(z)))
     common = log_f + log_angle + log_z + math.log(2 * 180 / (25 * math.pi))
     angular = xp.where(z > 0, 1, xp.where(z < 0, -1, z)) * xp.cos(angle)
+    # For one neutral colour the mean hue is the other hue in full.
+    angular = xp.where(neutral, 2 * angular, angular)
     partials = []
     for u, v, r in ((u1, v1, r1), (u2, v2, r2)):
         slope = angular * xp.exp(common - xp.log(r))
@@ -208,25 +218,47 @@ def rotation(
 
 
 def radial_difference(
-    xp: Any, coordinates: tuple, unit_vectors: tuple, projected: Any
-) -> Any:
-    """Use the accurate difference of norms with its radial derivatives."""
+    xp: ProtocolArrayNamespace,
+    coordinates: _Cartesian,
+    unit_vectors: _Cartesian,
+    projected: NDArrayFloat,
+) -> NDArrayFloat:
+    """
+    Use the accurate difference of norms with its radial derivatives.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    coordinates, unit_vectors
+        Chromatic coordinates in Lab units and normalized hue vectors,
+        respectively, ordered first a*, first b*, second a*, second b*.
+        CIEDE2000 uses adjusted coordinates.
+    projected
+        Second minus first chroma in Lab units. All arrays broadcast to
+        the colour-pair shape.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Chroma difference with radial partials for each pair.
+    """
     u1, v1, u2, v2 = unit_vectors
     return with_partials(xp, projected, coordinates, (-u1, -v1, u2, v2))
 
 
 def cartesian_distance(
-    xp: Any,
-    distance: Any,
-    components: tuple,
-    displacement: tuple,
-    close: Any,
-    scales: tuple,
-    scale_difference: Any,
-    rotation_term: Any = None,
+    xp: ProtocolArrayNamespace,
+    distance: NDArrayFloat,
+    components: tuple[NDArrayFloat, NDArrayFloat, NDArrayFloat | None],
+    displacement: _Pair,
     *,
-    chromatic_balance: Any = None,
-) -> Any:
+    close: NDArrayBoolean,
+    scales: _Pair,
+    scale_difference: NDArrayFloat,
+    rotation_term: NDArrayFloat | None = None,
+    chromatic_balance: NDArrayFloat | None = None,
+) -> NDArrayFloat:
     """Differentiate the chromatic chord directly in Lab coordinates.
 
     If C and H are the weighted differences, the unweighted chord satisfies
@@ -234,6 +266,33 @@ def cartesian_distance(
     D**2 = L**2 + (dx**2 + dy**2)/S_H**2 + B*C**2 + R_T*C*H,
     where B = 1 - (S_C/S_H)**2. Factoring B keeps the small difference
     between weights that round to the same value near neutral.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    distance
+        Scalar distance for each colour pair.
+    components
+        Weighted lightness, chroma and hue differences, in that order.
+    displacement
+        Chromatic displacement along a* then b*, in Lab units.
+    close
+        Mask selecting the pairs that require the Cartesian derivative.
+    scales
+        Chroma scale then hue scale, in the same units as the scale difference.
+    scale_difference
+        Hue scale minus chroma scale.
+    rotation_term
+        Optional unitless CIEDE2000 rotation term. All arrays broadcast to
+        the shape of the colour pairs.
+    chromatic_balance
+        Optional rescaling of the CMC chromatic partials for extreme magnitudes.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Distance with the Cartesian derivative on the selected pairs.
     """
     L, C, H = components
     dx, dy = displacement
@@ -253,7 +312,7 @@ def cartesian_distance(
     if chromatic_balance is not None:
         chromatic_partials = tuple(p / chromatic_balance for p in chromatic_partials)
     partials = (L / D, *chromatic_partials)
-    if rotation_term is not None:
+    if rotation_term is not None and H is not None:
         d_C = d_C + (rotation_term / 2) * (H / D)
         operands += (H, rotation_term)
         partials += ((rotation_term / 2) * nC, (nC / 2) * H)
@@ -264,31 +323,47 @@ def cartesian_distance(
     return xp.where(close, cartesian, distance)
 
 
-def _working_precision(xp: Any, value: Any) -> Any:
+def working_precision(xp: ProtocolArrayNamespace, value: NDArrayFloat) -> NDArrayFloat:
+    """Widen first-order intermediates when the backend supports float64."""
     if value.dtype == xp.float32 and (
-        (is_torch_namespace(xp) and value.device.type != "mps")
-        or (
-            is_jax_namespace(xp)
-            and importlib.import_module("jax").config.jax_enable_x64
-        )
+        (is_torch_namespace(xp) and getattr(value.device, "type", None) != "mps")
+        or (is_jax_namespace(xp) and sys.modules["jax"].config.jax_enable_x64)
     ):
         return xp_astype(value, xp.float64, xp=xp)
     return value
 
 
-def _diagnostic_inputs(xp: Any, a: Any, b: Any) -> tuple:
-    """Recover the hue direction at matching nonzero subnormal chromas."""
-    first, second = _working_precision(xp, a), _working_precision(xp, b)
+def diagnostic_inputs(
+    xp: ProtocolArrayNamespace, a: NDArrayFloat, b: NDArrayFloat
+) -> _Pair:
+    """
+    Recover the hue direction at matching nonzero subnormal chromas.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    a, b
+        Reference and sample arrays with Lab coordinates in reference units
+        ordered L*, a*, b* on the last axis. The leading dimensions broadcast.
+
+    Returns
+    -------
+    :class:`tuple`
+        Reference and sample Lab arrays in the working precision and common
+        broadcast shape.
+    """
+    first, second = working_precision(xp, a), working_precision(xp, b)
     info = xp.finfo(a.dtype)
     word = getattr(xp, f"int{info.bits}")
     mantissa_bits = 1 - math.frexp(float(info.eps))[1]
     mantissa_mask = (1 << mantissa_bits) - 1
     magnitude_mask = (1 << (info.bits - 1)) - 1
 
-    def significand(lab: Any) -> Any:
+    def significand(lab: NDArrayFloat) -> NDArrayInt:
         chroma = lab[..., 1:]
         if is_torch_namespace(xp):
-            chroma = chroma.detach()
+            chroma = cast("Any", chroma).detach()
         bits = chroma.view(word)
         magnitude = bits & magnitude_mask
         return xp.where(bits < 0, -magnitude, magnitude)
@@ -308,77 +383,10 @@ def _diagnostic_inputs(xp: Any, a: Any, b: Any) -> tuple:
     scale = math.sqrt(float(info.tiny)) / (1 << mantissa_bits)
     proxy = xp_astype(sig_a, first.dtype, xp=xp) * scale
 
-    def lift(lab: Any) -> Any:
-        chroma = lab[..., 1:]
+    def lift(lab: NDArrayFloat) -> NDArrayFloat:
+        chroma = xp.broadcast_to(lab[..., 1:], (*match.shape, 2))
         value = xp.where(match[..., None], proxy, chroma)
         value = with_partials(xp, value, (chroma,), (xp.ones_like(chroma),))
         return xp.concat((lab[..., :1] + xp.zeros_like(value[..., :1]), value), axis=-1)
 
     return lift(first), lift(second)
-
-
-def differentiable_values(
-    formula: Callable,
-    xp: Any,
-    a: Any,
-    b: Any,
-    parameters: tuple,
-    *,
-    distance_only: bool | None,
-    all_eager: Callable,
-) -> tuple:
-    """Evaluate the per-quantity first-order rules for a Lab formula."""
-    first, second = _working_precision(xp, a), _working_precision(xp, b)
-
-    widened_chroma = a.dtype == b.dtype == xp.float32 and first.dtype == xp.float64
-
-    def diagnostics() -> tuple:
-        inputs = _diagnostic_inputs(xp, a, b)
-        return formula(
-            xp, *inputs, *parameters, differentiate=True, widened_chroma=widened_chroma
-        )
-
-    if distance_only is None:
-        quantities = diagnostics()
-    else:
-        # At a finite match the scalar Lab gradient is zero by convention. Use
-        # constant inputs on that AD path: a tiny nonzero chroma can otherwise
-        # multiply a zero adjoint by an overflowing inverse radius.
-        # Different lightnesses rule out a match without scanning or
-        # copying both Lab arrays. Keep the masked path for broadcasting.
-        if first.shape == second.shape and all_eager(
-            xp, first[..., 0] != second[..., 0]
-        ):
-            safe_a, safe_b = first, second
-        else:
-            match = xp.all(
-                (first == second) & xp.isfinite(first), axis=-1, keepdims=True
-            )
-            safe_a = xp.where(match, 0, first)
-            safe_b = xp.where(match, 0, second)
-        quantities = formula(
-            xp,
-            safe_a,
-            safe_b,
-            *parameters,
-            differentiate=True,
-            widened_chroma=widened_chroma,
-        )[:1]
-        if not distance_only:
-            # Each diagnostic has its own derivative at the original inputs.
-            quantities += diagnostics()[1:]
-    if distance_only and all_eager(xp, ~quantities[0][1]):
-        return (quantities[0][0],)
-
-    # The marker has derivative one in each Lab coordinate. Its coefficient
-    # makes the derivative undefined only where this quantity has a singularity.
-    marker = xp.sum(first, axis=-1) + xp.sum(second, axis=-1)
-    return tuple(
-        with_partials(
-            xp,
-            value,
-            (value, marker),
-            (xp.where(undefined, 0.0, 1.0), xp.where(undefined, xp.nan, 0.0)),
-        )
-        for value, undefined in quantities
-    )

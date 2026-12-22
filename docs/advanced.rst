@@ -153,10 +153,11 @@ gradient for the unsquared distance. A neutral colour has ``a* = b* = 0``;
 its chroma norm is not differentiable at that point. *CIEDE2000* additionally
 has hue-branch discontinuities :cite:`Sharma2004,Sharma2005b`.
 
-For *CIE 1994*, *CIEDE2000* and *CMC*, the distance is zero at an
-exact match. Its gradient there is undefined. Squaring the returned
-distance still differentiates through this cusp. Evaluate the squared
-formula directly when its derivative at a match is needed.
+For *CIE 1994*, *CIEDE2000* and *CMC*, the distance is zero at a
+finite exact match. The mathematical distance has a cusp there. *Colour*
+chooses a zero first-order Lab gradient, which also gives a zero first-order
+gradient when the returned distance is squared. Higher derivatives at the
+match require separate treatment.
 
 Differentiability depends on which quantity is returned. For example,
 two neutral colours with different lightness have a smooth scalar distance
@@ -169,8 +170,11 @@ A single neutral colour paired with a chromatic colour can give unequal
 one-sided slopes. For example, the squared *CIE 1994* distance between
 ``(50, 0, 0)`` and ``(51, 1, 1)`` has one-sided ``a*`` slopes of approximately
 -1.82 and -2.18. For *CIEDE2000*, the rotation term can even give an
-unbounded slope. At opposite hues the distance can jump. The returned
-gradient at these singularities contains NaNs. See
+unbounded slope. At opposite hues the distance can jump. *Colour* returns
+NaNs for affected partial derivatives and retains derivatives for operands
+that remain smooth. For instance, for ``(50, 0, 10)`` and ``(55, 0, -20)``,
+changing the first ``a*`` crosses a hue boundary, while changing its ``b*``
+locally keeps the hues opposite and gives a finite derivative. See
 :func:`colour.difference.delta_E_CIE2000` for numerical examples.
 
 The forward calculation uses the configured floating-point precision.

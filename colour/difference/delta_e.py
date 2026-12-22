@@ -53,26 +53,41 @@ import typing
 from dataclasses import dataclass, field
 from functools import partial
 from operator import truediv
+from typing import NamedTuple
 
 import numpy as np
 
 if typing.TYPE_CHECKING:
     from types import EllipsisType
 
+    from colour.difference._delta_e_evaluation import (
+        DistanceValues,
+        IntermediateValues,
+        Values,
+    )
+
     from colour.hints import (
         Domain1,
         Domain100,
         Literal,
+        NDArrayBoolean,
         NDArrayFloat,
+        NDArrayInt,
+        ProtocolArrayNamespace,
     )
 
 from colour.algebra import euclidean_distance
 from colour.difference import _delta_e_derivatives as ad
 from colour.difference._delta_e_evaluation import (
+    EvaluationMode,
     all_eager,
     can_inspect_batch,
+    constant,
     evaluate,
+    mark_undefined,
+    ordered,
     sparse_eager,
+    with_partials,
 )
 from colour.utilities import (
     MixinDataclassArithmetic,
@@ -360,9 +375,9 @@ def delta_E_CIE1994(
         differentiation we choose a zero Lab gradient there. This first-order
         convention gives a zero gradient when the returned distance is squared.
         Higher derivatives at the match require separate treatment.
-    -   When only one colour is neutral, chromatic derivatives of the distance
-        and diagnostic hue difference remain undefined. No symmetric-gradient
-        convention is selected for those inputs.
+    -   When only one colour is neutral, derivatives of the distance and
+        diagnostic hue difference with respect to that colour's chromatic
+        coordinates remain undefined.
 
     References
     ----------
@@ -399,14 +414,16 @@ dH=np.float64(0.0015891...))
     # CIE94 uses the first colour as its reference for both chromatic weights.
     k_L, K_1, K_2 = (2, 0.048, 0.014) if textiles else (1, 0.045, 0.015)
     values = evaluate(
-        _weighted_LCH if additional_data else _weighted_LCH_distance,
+        _weighted_LCH,
         Lab_1,
         Lab_2,
         _weights_CIE1994,
         k_L,
         K_1,
         K_2,
-        distance_only=not additional_data,
+        mode=EvaluationMode.DISTANCE_AND_COMPONENTS
+        if additional_data
+        else EvaluationMode.DISTANCE,
     )
     return DeltaE_Specification_CIE1994(*values) if additional_data else values[0]
 
@@ -444,30 +461,157 @@ def _cartesian_gradient_mask(
     return similar & (xp.hypot(*displacement) <= smaller_chroma)
 
 
+class _DistanceFormula(typing.Protocol):
+    """Describe the distance and diagnostic path of a Lab formula."""
+
+    def __call__(
+        self,
+        xp: ProtocolArrayNamespace,
+        first: NDArrayFloat,
+        second: NDArrayFloat,
+        /,
+        *parameters: typing.Any,
+        mode: EvaluationMode,
+        differentiate: bool,
+        widened_chroma: bool = False,
+    ) -> DistanceValues:
+        """Return the distance and any requested components."""
+        ...
+
+
+def _distance_values(
+    formula: _DistanceFormula,
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
+    *parameters: typing.Any,
+    mode: EvaluationMode,
+    differentiate: bool,
+) -> DistanceValues:
+    """Evaluate the distance and, when requested, its diagnostic components."""
+    if not differentiate:
+        return formula(xp, first, second, *parameters, mode=mode, differentiate=False)
+
+    a, b = ad.working_precision(xp, first), ad.working_precision(xp, second)
+    widened = first.dtype == second.dtype == xp.float32 and a.dtype == xp.float64
+    # At a finite match the scalar Lab gradient is zero by convention.
+    # Replace the inputs before AD so unused inverse radii cannot overflow.
+    if a.shape != b.shape or not all_eager(xp, a[..., 0] != b[..., 0]):
+        match = xp.all((a == b) & xp.isfinite(a), axis=-1, keepdims=True)
+        a, b = xp.where(match, 0, a), xp.where(match, 0, b)
+    distance = formula(
+        xp,
+        a,
+        b,
+        *parameters,
+        mode=EvaluationMode.DISTANCE,
+        differentiate=True,
+        widened_chroma=widened,
+    )
+    if mode is EvaluationMode.DISTANCE:
+        return distance
+
+    # The components have their own differentiability domains at the original inputs.
+    a, b = ad.diagnostic_inputs(xp, first, second)
+    components = formula(
+        xp, a, b, *parameters, mode=mode, differentiate=True, widened_chroma=widened
+    )
+    return typing.cast("DistanceValues", (*distance, *components[1:]))
+
+
 def _weighted_LCH(
-    xp: typing.Any,
-    first: typing.Any,
-    second: typing.Any,
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
+    weighting: typing.Callable,
+    *parameters: typing.Any,
+    mode: EvaluationMode,
+    differentiate: bool,
+) -> DistanceValues:
+    """Evaluate CIE94 or CMC with the selected reference-colour weighting."""
+    return _distance_values(
+        _weighted_LCH_values,
+        xp,
+        first,
+        second,
+        weighting,
+        *parameters,
+        mode=mode,
+        differentiate=differentiate,
+    )
+
+
+type _ChromaPair = tuple[NDArrayFloat, NDArrayFloat]
+type _ChromaCoordinates = tuple[NDArrayFloat, NDArrayFloat, NDArrayFloat, NDArrayFloat]
+
+
+class _LCHOperands(NamedTuple):
+    """Terms of the CIE94 and CMC chord in the common colour-pair shape."""
+
+    coordinates: _ChromaCoordinates
+    chromas: _ChromaPair
+    displacement: _ChromaPair
+    weighted_lightness_and_scales: tuple[NDArrayFloat, NDArrayFloat, NDArrayFloat]
+    hue_flags: tuple[NDArrayBoolean, NDArrayBoolean, NDArrayBoolean, NDArrayInt | None]
+
+
+def _hue_partials(
+    chroma: _ChromaPair,
+    singular: NDArrayBoolean,
+    boundary: NDArrayBoolean,
+) -> tuple[tuple[NDArrayBoolean, tuple[NDArrayFloat]], ...]:
+    """
+    Select the coordinates whose partials cross a hue boundary.
+
+    Parameters
+    ----------
+    chroma
+        Unadjusted a* and b* in Lab units, in that order.
+    singular
+        Mask for pairs with both chromatic partials undefined.
+    boundary
+        Mask for angular discontinuities or cusps. All inputs broadcast to
+        the colour-pair shape.
+
+    Returns
+    -------
+    :class:`tuple`
+        A mask and coordinate for each partial. On an axis, varying the
+        nonzero coordinate changes only the radius and preserves the hue.
+    """
+    a, b = chroma
+    return (singular | (boundary & (b != 0)), (a,)), (
+        singular | (boundary & (a != 0)),
+        (b,),
+    )
+
+
+def _weighted_LCH_values(
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
     weighting: typing.Callable,
     *parameters: typing.Any,
     differentiate: bool,
     widened_chroma: bool = False,
-    distance_only: bool = False,
-) -> tuple:
+    mode: EvaluationMode,
+) -> DistanceValues:
     """Combine the lightness, chroma and unsigned hue differences for CIE94 and CMC.
 
     The standard weights give L = delta_L / S_L, C = delta_C / S_C and
     H = sqrt(delta_a**2 + delta_b**2 - delta_C**2) / S_H. The distance is
     sqrt(L**2 + C**2 + H**2). The caller includes the parametric factors
-    in the scales. Each result is paired with its own undefined-gradient mask.
+    in the scales. The values are returned in distance, lightness, chroma and hue order.
     """
+    only_distance = mode is EvaluationMode.DISTANCE
     L_1, a_1, b_1 = (first[..., i] for i in range(3))
     L_2, a_2, b_2 = (second[..., i] for i in range(3))
     chroma_weight = parameters[1] if weighting is _weights_CMC else 1
     polar_possible = (
-        _polar_fallback_possible(xp, first, chroma_weight) if distance_only else True
+        _polar_fallback_possible(xp, first, chroma_weight) if only_distance else True
     )
     balance = None
+    cmc_chroma_weight = None
     if differentiate and weighting is _weights_CMC:
         # A squared distance can send a large adjoint through an equally
         # large chromatic chord. Scale its internal adjoints until they
@@ -481,17 +625,17 @@ def _weighted_LCH(
             1,
         )
         a_1, b_1, a_2, b_2 = (
-            ad.with_partials(xp, v, (v,), (balance,)) for v in (a_1, b_1, a_2, b_2)
+            with_partials(xp, v, (v,), (balance,)) for v in (a_1, b_1, a_2, b_2)
         )
         # Create constant CMC weights on the input device. Promoting a
         # host scalar with asarray can interrupt CUDA Graph capture.
-        lightness_weight, chroma_weight = (
+        lightness_weight, cmc_chroma_weight = (
             xp.full((), w, dtype=first.dtype, device=getattr(first, "device", None))
             if isinstance(w, (int, float, np.integer, np.floating))
             else xp_as_array(w, dtype=first.dtype, xp=xp, like=first)
             for w in parameters
         )
-        parameters = (lightness_weight, ad.constant(xp, chroma_weight))
+        parameters = (lightness_weight, constant(xp, cmc_chroma_weight))
     length = partial(ad.radius, xp) if differentiate else xp.hypot
     C_1, C_2 = length(a_1, b_1), length(a_2, b_2)
     scales, boundaries, scale_difference = weighting(
@@ -499,7 +643,7 @@ def _weighted_LCH(
     )
     S_L, S_C, S_H = scales
     lightness_boundary, hue_boundary = boundaries
-    if differentiate and distance_only and weighting is _weights_CIE1994:
+    if differentiate and only_distance and weighting is _weights_CIE1994:
         neutral_1, neutral_2 = (a_1 == 0) & (b_1 == 0), (a_2 == 0) & (b_2 == 0)
         zero_hue, orientation = neutral_1 | neutral_2, None
     else:
@@ -508,7 +652,6 @@ def _weighted_LCH(
             xp, a_1, b_1, a_2, b_2, widened_chroma=widened_chroma
         )
         zero_hue = neutral_1 | neutral_2 | ((orientation == 0) & (dot > 0))
-    neutral = neutral_1 | neutral_2
     delta_lightness = L_1 - L_2
     L = delta_lightness / S_L
     if balance is not None:
@@ -518,14 +661,14 @@ def _weighted_LCH(
         high = L_1 >= 16
         safe_L = xp.where(high, L_1, 16)
         d_first = (0.01765 + (L_2 / safe_L) / safe_L) / (0.040975 * lightness_weight)
-        L = ad.with_partials(
+        L = with_partials(
             xp,
             L,
             (L_1, L_2, lightness_weight),
             (xp.where(high, d_first, 1 / S_L), -1 / S_L, -L / lightness_weight),
         )
     delta_a, delta_b = a_1 - a_2, b_1 - b_2
-    operands = (
+    operands = _LCHOperands(
         (a_1, b_1, a_2, b_2),
         (C_1, C_2),
         (delta_a, delta_b),
@@ -538,12 +681,12 @@ def _weighted_LCH(
             first,
             second,
             operands,
-            distance_only=distance_only,
+            only_distance=only_distance,
             polar_possible=polar_possible,
         )
     distance, C, H = _cartesian_LCH(
         xp,
-        *operands,
+        operands,
         balance=balance,
         differentiate=True,
         polar_possible=polar_possible,
@@ -557,40 +700,50 @@ def _weighted_LCH(
             distance,
             (L, C, H),
             (delta_a, delta_b),
-            close,
-            (S_C, S_H),
-            scale_difference,
+            close=close,
+            scales=(S_C, S_H),
+            scale_difference=scale_difference,
             chromatic_balance=balance,
         )
-    if balance is not None:
+    if cmc_chroma_weight is not None:
         # The CMC chroma parameter occurs only in the weighted chroma
         # difference. Both formulas have a finite parameter derivative
         # even when the ratio of the two weights rounds to zero.
         safe_d = xp.where(distance == 0, 1, distance)
-        distance = ad.with_partials(
+        distance = with_partials(
             xp,
             distance,
-            (distance, chroma_weight),
-            (xp.ones_like(distance), -(C / safe_d) * (C / chroma_weight)),
+            (distance, cmc_chroma_weight),
+            (xp.ones_like(distance), -(C / safe_d) * (C / cmc_chroma_weight)),
         )
-        C = ad.with_partials(
-            xp, C, (C, chroma_weight), (xp.ones_like(C), -C / chroma_weight)
+        C = with_partials(
+            xp, C, (C, cmc_chroma_weight), (xp.ones_like(C), -C / cmc_chroma_weight)
         )
     hue_boundary = hue_boundary & ~zero_hue
-    undefined_distance = (
-        (neutral_1 ^ neutral_2)
-        | hue_boundary
-        | (lightness_boundary & (delta_lightness != 0))
+    reference_chroma = (first[..., 1], first[..., 2])
+    sample_chroma = (second[..., 1], second[..., 2])
+    distance = mark_undefined(
+        xp,
+        distance,
+        ((neutral_1 & ~neutral_2) | hue_boundary, reference_chroma),
+        (neutral_2 & ~neutral_1, sample_chroma),
+        (lightness_boundary & (delta_lightness != 0), (L_1,)),
     )
-    return (
-        (distance, undefined_distance),
-        (L, lightness_boundary),
-        (C, neutral),
-        (H, zero_hue | hue_boundary),
+    if only_distance:
+        return (distance,)
+
+    L = mark_undefined(xp, L, (lightness_boundary, (L_1,)))
+    C = mark_undefined(xp, C, (neutral_1, reference_chroma), (neutral_2, sample_chroma))
+    same_hue = zero_hue & ~(neutral_1 | neutral_2)
+    H = mark_undefined(
+        xp,
+        typing.cast("NDArrayFloat", H),
+        *_hue_partials(
+            reference_chroma, neutral_1 & ~neutral_2, same_hue | hue_boundary
+        ),
+        *_hue_partials(sample_chroma, neutral_2 & ~neutral_1, same_hue),
     )
-
-
-_weighted_LCH_distance = partial(_weighted_LCH, distance_only=True)
+    return distance, L, C, H
 
 
 def _polar_fallback_possible(
@@ -609,15 +762,42 @@ def _polar_fallback_possible(
 
 
 def _forward_LCH(
-    xp: typing.Any,
-    first: typing.Any,
-    second: typing.Any,
-    operands: tuple,
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
+    operands: _LCHOperands,
     *,
-    distance_only: bool,
+    only_distance: bool,
     polar_possible: typing.Any,
-) -> tuple:
-    """Use the Cartesian chord only where the direct polar formula loses precision."""
+) -> DistanceValues:
+    """
+    Use the Cartesian chord where the direct polar formula loses precision.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    first, second
+        Reference and sample Lab values in reference units, with the three
+        coordinates on the last axis and broadcastable leading dimensions.
+    operands
+        Chromatic coordinates (a1, b1, a2, b2), chromas (C1, C2) and
+        displacements (a1 - a2, b1 - b2), all in Lab units. The next group
+        contains weighted lightness difference, chroma scale and hue scale.
+        The final group contains reference neutral, sample neutral, zero
+        hue difference and cross-product sign. All groups broadcast to the
+        colour-pair shape.
+    only_distance
+        Return the distance alone when true.
+    polar_possible
+        Whether a separate weighted polar norm can be required.
+
+    Returns
+    -------
+    :class:`tuple`
+        Distance followed by the weighted lightness, chroma and hue differences
+        when requested.
+    """
     _, (C_1, C_2), (delta_a, delta_b), (L, S_C, S_H), (_, _, zero_hue, _) = operands
     delta_C = C_1 - C_2
     limit = math.sqrt(float(xp.finfo(first.dtype).max) / 4)
@@ -626,18 +806,20 @@ def _forward_LCH(
         xp.maximum(xp.abs(delta_b), xp.maximum(S_H, xp.abs(delta_C))),
     )
 
-    def quantities(distance: typing.Any, chroma: typing.Any, hue: typing.Any) -> tuple:
-        if distance_only:
-            return ((distance, None),)
-        return (distance, None), (L, None), (chroma, None), (hue, None)
+    def quantities(
+        distance: NDArrayFloat, chroma: NDArrayFloat, hue: NDArrayFloat | None
+    ) -> DistanceValues:
+        if only_distance:
+            return (distance,)
+        return distance, L, chroma, typing.cast("NDArrayFloat", hue)
 
     regular = (scale < limit) & ~_close_chroma(
-        xp, first, second, componentwise=distance_only
+        xp, first, second, componentwise=only_distance
     )
     if all_eager(xp, ~regular):
         dE, dC, dH = _cartesian_LCH(
             xp,
-            *operands,
+            operands,
             balance=None,
             differentiate=False,
             polar_possible=polar_possible,
@@ -656,62 +838,68 @@ def _forward_LCH(
     dL = xp.where(xp.abs(L) < limit, L, 0)
     dE = xp.sqrt(dL**2 + dC**2 + delta_H_squared / safe_S_H**2)
     direct = regular & (xp.abs(L) < limit) & xp.isfinite(dE)
-    dH = None if distance_only else xp.sqrt(delta_H_squared) / safe_S_H
+    dH = None if only_distance else xp.sqrt(delta_H_squared) / safe_S_H
     if all_eager(xp, direct):
         return quantities(dE, dC, dH)
 
     fallback = ~direct
     if (
-        distance_only
+        only_distance
         and isinstance(polar_possible, bool)
         and sparse_eager(xp, fallback)
     ):
-        compact = tuple(
-            tuple(xp.broadcast_to(v, fallback.shape)[fallback] for v in group)
-            for group in operands
+
+        def compact[T: tuple](group: T) -> T:
+            return typing.cast(
+                "T", tuple(xp.broadcast_to(v, fallback.shape)[fallback] for v in group)
+            )
+
+        compact_operands = _LCHOperands(
+            compact(operands.coordinates),
+            compact(operands.chromas),
+            compact(operands.displacement),
+            compact(operands.weighted_lightness_and_scales),
+            compact(operands.hue_flags),
         )
         stable, _, _ = _cartesian_LCH(
             xp,
-            *compact,
+            compact_operands,
             balance=None,
             differentiate=False,
             polar_possible=polar_possible,
         )
         dE[fallback] = stable
-        return ((dE, None),)
+        return (dE,)
 
     stable, stable_C, stable_H = _cartesian_LCH(
-        xp, *operands, balance=None, differentiate=False, polar_possible=polar_possible
+        xp, operands, balance=None, differentiate=False, polar_possible=polar_possible
     )
     dE = xp.where(direct, dE, stable)
-    if distance_only:
-        return ((dE, None),)
+    if only_distance:
+        return (dE,)
     dC, dH = xp.where(regular, dC, stable_C), xp.where(regular, dH, stable_H)
-    return (dE, None), (L, None), (dC, None), (dH, None)
+    return dE, L, dC, dH
 
 
 def _cartesian_LCH(
-    xp: typing.Any,
-    coordinates: tuple,
-    chromas: tuple,
-    displacement: tuple,
-    weights: tuple,
-    zeros: tuple,
-    balance: typing.Any,
+    xp: ProtocolArrayNamespace,
+    operands: _LCHOperands,
     *,
+    balance: NDArrayFloat | None,
     differentiate: bool,
-    polar_possible: typing.Any = True,
-) -> tuple:
+    polar_possible: bool | NDArrayBoolean = True,
+) -> tuple[NDArrayFloat, NDArrayFloat, NDArrayFloat | None]:
     """Evaluate the same weighted LCH distance near cancellation or overflow.
 
     This form also supplies the scalar derivative through zero hue, where
     differentiating the separately returned unsigned hue would encounter a kink.
     """
+    coordinates, chromas, displacement, weights, hue_flags = operands
     a_1, b_1, a_2, b_2 = coordinates
     C_1, C_2 = chromas
     delta_a, delta_b = displacement
     L, S_C, S_H = weights
-    neutral_1, neutral_2, zero_hue, orientation = zeros
+    neutral_1, neutral_2, zero_hue, orientation = hue_flags
     length = partial(ad.radius, xp) if differentiate else xp.hypot
     # (C1 - C2)(C1 + C2) = (a_1 + a_2) delta_a + (b_1 + b_2) delta_b.
     # This projection retains small differences between nearly equal norms.
@@ -720,17 +908,17 @@ def _cartesian_LCH(
     ux, uy = divide(a_1 + a_2, denom), divide(b_1 + b_2, denom)
     delta_chroma = ux * delta_a + uy * delta_b
     r1, r2 = xp.where(neutral_1, 1, C_1), xp.where(neutral_2, 1, C_2)
-    unit_vectors: tuple = (
+    unit_vectors = (
         (a_1 / r1, b_1 / r1, a_2 / r2, b_2 / r2)
         if differentiate or polar_possible is not False
-        else ()
+        else None
     )
-    if differentiate:
+    if differentiate and unit_vectors is not None:
         delta_chroma = -ad.radial_difference(
             xp, coordinates, unit_vectors, -delta_chroma
         )
     H = None
-    if polar_possible is not False:
+    if polar_possible is not False and unit_vectors is not None:
         x1, y1, x2, y2 = unit_vectors
         # The unweighted hue equals the chord between unit hue vectors times
         # sqrt(C1*C2). Separate square roots keep tiny positive products.
@@ -752,7 +940,13 @@ def _cartesian_LCH(
         hue = xp.where(near, chord_hue, hue)
         if differentiate:
             hue = ad.hue_difference(
-                xp, coordinates, unit_vectors, roots, hue, orientation, signed=False
+                xp,
+                coordinates,
+                unit_vectors,
+                roots,
+                hue,
+                orientation=typing.cast("NDArrayInt", orientation),
+                signed=False,
             )
         hue = xp.where(zero_hue, 0, hue)
         H = hue / S_H
@@ -778,14 +972,14 @@ def _cartesian_LCH(
     if balance is not None:
         inverse_balance = 1 / balance
         vx, vy, C = (
-            ad.with_partials(xp, v, (v,), (inverse_balance,)) for v in (vx, vy, C)
+            with_partials(xp, v, (v,), (inverse_balance,)) for v in (vx, vy, C)
         )
         if H is not None:
-            H = ad.with_partials(xp, H, (H,), (inverse_balance,))
+            H = with_partials(xp, H, (H,), (inverse_balance,))
     distance = length(length(L, vx), vy)
     # For widely separated weights alpha rounds to -1 and the Cartesian
     # chord can lose the entire radial term. Use the weighted components.
-    if polar_possible is not False:
+    if H is not None:
         distance = xp.where(polar, length(length(L, C), H), distance)
     return distance, C, H
 
@@ -796,8 +990,12 @@ def _sign(xp: typing.Any, value: typing.Any) -> typing.Any:
 
 
 def _directions(
-    xp: typing.Any, a_1: typing.Any, b_1: typing.Any, a_2: typing.Any, b_2: typing.Any
-) -> tuple:
+    xp: ProtocolArrayNamespace,
+    a_1: NDArrayFloat,
+    b_1: NDArrayFloat,
+    a_2: NDArrayFloat,
+    b_2: NDArrayFloat,
+) -> tuple[NDArrayBoolean, NDArrayBoolean, NDArrayFloat, NDArrayFloat, _ChromaPair]:
     """Return neutral flags, scaled hue-angle products and the scaling magnitudes.
 
     Divide each vector by its largest absolute component. The products retain
@@ -933,33 +1131,90 @@ delta_L_p=np.float64(1.6672370...), delta_C_p=np.float64(2.1661609...), \
 delta_H_p=np.float64(0.0105030...), R_T=np.float64(-3...))
     """
 
-    values = evaluate(_CIE2000_intermediates, Lab_1, Lab_2)
+    values = evaluate(_CIE2000, Lab_1, Lab_2, mode=EvaluationMode.INTERMEDIATES)
     return Attributes_Specification_CIE2000(*values)
 
 
+class _CIE2000Attributes(NamedTuple):
+    """Terms of the CIEDE2000 formula in public attribute order."""
+
+    S_L: NDArrayFloat
+    S_C: NDArrayFloat
+    S_H: NDArrayFloat
+    delta_L: NDArrayFloat
+    delta_C: NDArrayFloat
+    delta_H: NDArrayFloat
+    rotation: NDArrayFloat
+
+
+class _CIE2000Gradient(NamedTuple):
+    """Cartesian chroma differences, scale difference and hue domains."""
+
+    displacement: tuple[NDArrayFloat, NDArrayFloat]
+    smaller_chroma: NDArrayFloat
+    scale_difference: NDArrayFloat
+    neutral_1: NDArrayBoolean
+    neutral_2: NDArrayBoolean
+    opposite: NDArrayBoolean
+    red_wrap: NDArrayBoolean
+
+
 def _CIE2000_intermediates(
-    xp: typing.Any,
-    first: typing.Any,
-    second: typing.Any,
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
     *,
     differentiate: bool,
-    widened_chroma: bool = False,
-) -> tuple:
-    attributes, _, _ = _terms_CIE2000(
-        xp, first, second, differentiate=differentiate, widened_chroma=widened_chroma
+) -> IntermediateValues:
+    """Evaluate the seven intermediate attributes and their derivatives."""
+    widened = False
+    if differentiate:
+        dtype = first.dtype
+        first, second = ad.diagnostic_inputs(xp, first, second)
+        widened = dtype == xp.float32 and first.dtype == xp.float64
+    attributes, gradient = _terms_CIE2000(
+        xp, first, second, differentiate=differentiate, widened_chroma=widened
     )
-    return attributes
+    if gradient is None:
+        return typing.cast("IntermediateValues", tuple(attributes))
+
+    ref, sample = (first[..., 1], first[..., 2]), (second[..., 1], second[..., 2])
+    neutral_1, neutral_2 = gradient.neutral_1, gradient.neutral_2
+    opposite, red_wrap = gradient.opposite, gradient.red_wrap
+    chroma = (neutral_1, ref), (neutral_2, sample)
+    hue_scale = (
+        *_hue_partials(ref, neutral_1, opposite),
+        *_hue_partials(sample, neutral_2, opposite),
+    )
+    # With one colour held neutral the signed chord is identically zero.
+    hue = (
+        *_hue_partials(ref, neutral_1 & ~neutral_2, opposite),
+        *_hue_partials(sample, neutral_2 & ~neutral_1, opposite),
+    )
+    rotation = (
+        *_hue_partials(ref, neutral_1 & ~neutral_2, opposite | red_wrap),
+        *_hue_partials(sample, neutral_2 & ~neutral_1, opposite | red_wrap),
+    )
+    return (
+        attributes.S_L,
+        mark_undefined(xp, attributes.S_C, *chroma),
+        mark_undefined(xp, attributes.S_H, *hue_scale),
+        attributes.delta_L,
+        mark_undefined(xp, attributes.delta_C, *chroma),
+        mark_undefined(xp, attributes.delta_H, *hue),
+        mark_undefined(xp, attributes.rotation, *rotation),
+    )
 
 
 def _terms_CIE2000(
-    xp: typing.Any,
-    first: typing.Any,
-    second: typing.Any,
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
     *,
     differentiate: bool,
     widened_chroma: bool = False,
-) -> tuple:
-    """Compute the seven CIEDE2000 attributes and their differentiability domains."""
+) -> tuple[_CIE2000Attributes, _CIE2000Gradient | None]:
+    """Compute CIEDE2000 attributes and the Cartesian terms used for AD."""
     L_1, a_1, b_1 = (first[..., i] for i in range(3))
     L_2, a_2, b_2 = (second[..., i] for i in range(3))
     if differentiate:
@@ -967,8 +1222,8 @@ def _terms_CIE2000(
         # a joint barrier mixes constant and differentiable tangents.
         # Keep b* in the original expression to preserve rounding in the
         # derivative of the squared distance near a match.
-        L_1, a_1 = ad.ordered(xp, (L_1, a_1))
-        L_2, a_2 = ad.ordered(xp, (L_2, a_2))
+        L_1, a_1 = ordered(xp, (L_1, a_1))
+        L_2, a_2 = ordered(xp, (L_2, a_2))
     length = partial(ad.radius, xp) if differentiate else xp.hypot
     C_1, C_2 = length(a_1, b_1), length(a_2, b_2)
 
@@ -989,7 +1244,9 @@ def _terms_CIE2000(
     neutral, both = neutral_1 | neutral_2, neutral_1 & neutral_2
     r1, r2 = xp.where(neutral_1, 1, C_p_1), xp.where(neutral_2, 1, C_p_2)
     adjusted = a_p_1, b_1, a_p_2, b_2
-    unit_vectors = (a_p_1 / r1, b_1 / r1, a_p_2 / r2, b_2 / r2) if differentiate else ()
+    unit_vectors = (
+        (a_p_1 / r1, b_1 / r1, a_p_2 / r2, b_2 / r2) if differentiate else None
+    )
     delta_h_p, h_bar_p = _hue_angles_CIE2000(
         xp, adjusted, (C_p_1, C_p_2), orientation, differentiate=differentiate
     )
@@ -1004,13 +1261,13 @@ def _terms_CIE2000(
         # Keep the b* difference shared by the proximity test and both
         # derivative terms. XLA handles scalar and widened inputs better
         # without the barrier.
-        delta_b = ad.ordered(xp, delta_b)
+        delta_b = ordered(xp, delta_b)
     close = _close_chroma_components(xp, delta_a, delta_b, magnitudes)
     delta_a = factor * delta_a
     delta_C_p = ((a_p_1 + a_p_2) / denom) * delta_a + ((b_1 + b_2) / denom) * delta_b
     delta_C_p = (
         ad.radial_difference(xp, adjusted, unit_vectors, delta_C_p)
-        if differentiate
+        if unit_vectors is not None
         else xp.where(close, delta_C_p, C_p_2 - C_p_1)
     )
     delta_H_p = _signed_hue(
@@ -1019,7 +1276,7 @@ def _terms_CIE2000(
         (r1, r2),
         (delta_a, delta_b),
         delta_h_p,
-        cross,
+        orientation=cross,
         unit_vectors=unit_vectors,
         near_parallel=close & (dot > 0) & ~neutral,
         differentiate=differentiate,
@@ -1038,44 +1295,40 @@ def _terms_CIE2000(
     S_C, S_H = 1 + 0.045 * C_bar_p, 1 + 0.015 * C_bar_p * T
 
     # R_T couples chroma and hue, most strongly near blue (275 degrees).
-    if not differentiate:
+    if unit_vectors is None:
         delta_theta = 30 * xp.exp(-(((h_bar_p - 275) / 25) ** 2))
         R_C = 2 * _chroma_root(xp, C_bar_p, differentiate=False)
         R_T = -xp.sin((2 * delta_theta) * (math.pi / 180)) * R_C
-        values = S_L, S_C, S_H, delta_L_p, delta_C_p, delta_H_p, R_T
-        return tuple((v, None) for v in values), None, ()
-    R_T = ad.rotation(xp, adjusted, unit_vectors, (r1, r2), C_bar_p, h_bar_p)
+        return _CIE2000Attributes(
+            S_L, S_C, S_H, delta_L_p, delta_C_p, delta_H_p, R_T
+        ), None
+    R_T = ad.rotation(
+        xp,
+        adjusted,
+        unit_vectors,
+        (r1, r2),
+        mean_chroma=C_bar_p,
+        mean_hue=h_bar_p,
+        neutral=neutral,
+    )
     R_T = xp.where(both, 0, R_T)
 
     # The mean hue wraps at red and the shortest arc changes at opposite hues.
     red_wrap = (a_1 > 0) & (a_2 > 0) & (sine_sum == 0)
     opposite = (cross == 0) & (dot < 0)
-    smooth = xp.zeros_like(neutral)
-    undefined_hue = neutral | opposite
-    undefined_distance = (
-        (neutral_1 ^ neutral_2)
-        | opposite
-        | (red_wrap & ((delta_C_p != 0) | (delta_H_p != 0)))
-    )
-    # Pair each attribute with its domain. Hue can jump at opposite hues
-    # while the chroma difference and its weight remain differentiable.
-    attributes = (
-        (S_L, smooth),
-        (S_C, neutral),
-        (S_H, undefined_hue),
-        (delta_L_p, smooth),
-        (delta_C_p, neutral),
-        (delta_H_p, undefined_hue),
-        (R_T, (neutral_1 ^ neutral_2) | opposite | red_wrap),
-    )
-    # Preserve the difference of the weights even if both round to one.
-    cartesian = (
-        delta_a,
-        delta_b,
+    cartesian = _CIE2000Gradient(
+        (delta_a, delta_b),
         xp.minimum(C_p_1, C_p_2),
+        # Preserve the difference of the weights even if both round to one.
         C_bar_p * (0.015 * T - 0.045),
+        neutral_1,
+        neutral_2,
+        opposite,
+        red_wrap,
     )
-    return attributes, undefined_distance, cartesian
+    return _CIE2000Attributes(
+        S_L, S_C, S_H, delta_L_p, delta_C_p, delta_H_p, R_T
+    ), cartesian
 
 
 def _lightness_weight_CIE2000(
@@ -1201,18 +1454,43 @@ def _exact_hue_cross_sign(
     tail = xp.subtract(
         xp.multiply(bits_left, left_scale), xp.multiply(bits_right, right_scale)
     )
-    return xp.where(left == right, _sign(xp, tail), xp.where(left > right, 1, -1))
+    one = xp.ones_like(tail)
+    return xp.where(left == right, _sign(xp, tail), xp.where(left > right, one, -one))
 
 
 def _hue_angles_CIE2000(
-    xp: typing.Any,
-    coordinates: tuple,
-    chromas: tuple,
-    orientation: tuple,
+    xp: ProtocolArrayNamespace,
+    coordinates: _ChromaCoordinates,
+    chromas: _ChromaPair,
+    orientation: tuple[
+        NDArrayBoolean, NDArrayBoolean, NDArrayInt, NDArrayFloat, NDArrayFloat
+    ],
     *,
     differentiate: bool,
-) -> tuple:
-    """Return the signed angle on the shorter arc and the mean of the adjusted hues."""
+) -> _ChromaPair:
+    """
+    Return the signed angle on the shorter arc and the mean adjusted hue.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    coordinates
+        First adjusted a*, first b*, second adjusted a*, second b* in Lab units.
+    chromas
+        First and second adjusted chroma in Lab units.
+    orientation
+        First and second neutral masks, cross-product sign, scaled dot
+        product and scaled sine of the hue sum. These unitless arrays
+        broadcast with the coordinates to the colour-pair shape.
+    differentiate
+        Whether to attach Cartesian angular derivatives.
+
+    Returns
+    -------
+    :class:`tuple`
+        Signed hue difference and mean hue in degrees for each pair.
+    """
     a_p_1, b_1, a_p_2, b_2 = coordinates
     neutral_1, neutral_2, cross, dot, sine_sum = orientation
     neutral = neutral_1 | neutral_2
@@ -1256,7 +1534,7 @@ def _chroma_root(xp: typing.Any, chroma: typing.Any, differentiate: bool) -> typ
     """Evaluate sqrt(C**7 / (C**7 + 25**7)) for the G and R_C terms."""
     if differentiate:
         return ad.chroma_root(xp, chroma)
-    if chroma.dtype == xp.float16:
+    if chroma.dtype == getattr(xp, "float16", None):
         t = chroma / 25
         ts, tl = xp.where(t <= 1, t, 1), xp.where(t <= 1, 1, t)
         return xp.where(t <= 1, ts**3.5 / xp.sqrt(1 + ts**7), 1 / xp.sqrt(1 + tl**-7))
@@ -1280,19 +1558,49 @@ def _chroma_root(xp: typing.Any, chroma: typing.Any, differentiate: bool) -> typ
 
 
 def _signed_hue(
-    xp: typing.Any,
-    coordinates: tuple,
-    radii: tuple,
-    displacement: tuple,
-    delta_h_p: typing.Any,
-    orientation: typing.Any,
+    xp: ProtocolArrayNamespace,
+    coordinates: _ChromaCoordinates,
+    radii: _ChromaPair,
+    displacement: _ChromaPair,
+    delta_h_p: NDArrayFloat,
     *,
-    near_parallel: typing.Any,
-    unit_vectors: tuple,
+    orientation: NDArrayInt,
+    near_parallel: NDArrayBoolean,
+    unit_vectors: _ChromaCoordinates | None,
     differentiate: bool,
-) -> typing.Any:
-    """Evaluate delta_H_prime = 2 sqrt(C1_prime C2_prime) sin(delta_h_prime/2).
+) -> NDArrayFloat:
+    """
+    Evaluate delta_H_prime = 2 sqrt(C1_prime C2_prime) sin(delta_h_prime/2).
 
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    coordinates
+        First adjusted a*, first b*, second adjusted a*, second b* in Lab units.
+    radii
+        First and second adjusted chroma in Lab units, with zeros replaced by one.
+    displacement
+        Second minus first adjusted a* and b*, in Lab units.
+    delta_h_p
+        Signed angle in degrees.
+    orientation
+        Cross-product sign of the original chromatic vectors.
+    near_parallel
+        Mask selecting the cancellation-resistant chord.
+    unit_vectors
+        Normalized hue vectors in coordinate order. All arrays broadcast
+        to the colour-pair shape.
+    differentiate
+        Whether to attach Cartesian partials.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Signed hue difference in Lab units for each pair.
+
+    Notes
+    -----
     Near a match, the Cartesian cross product retains the small angle
     lost when subtracting two rounded hue angles. Using
     sin(h) = 2 sin(h/2) cos(h/2) gives the equivalent chord expression below.
@@ -1311,14 +1619,14 @@ def _signed_hue(
         large = (r1 >= bound) | (r2 >= bound)
         product = xp.where(large, 0, r1) * xp.where(large, 0, r2)
         product_root = xp.where(
-            (product >= float(xp.finfo(r1.dtype).tiny)) & ~large,
+            (product >= float(xp.finfo(r1.dtype).smallest_normal)) & ~large,
             xp.sqrt(product),
             product_root,
         )
         delta_H_p = 2 * product_root * xp.sin(half)
         if not needs_chord:
             return delta_H_p
-    if not unit_vectors:
+    if unit_vectors is None:
         unit_vectors = a_p_1 / r1, b_1 / r1, a_p_2 / r2, b_2 / r2
     x1, y1, x2, y2 = unit_vectors
     if differentiate:
@@ -1347,7 +1655,19 @@ def _signed_hue(
         delta_H_p = xp.where(near_parallel, chord_hue, delta_H_p)
     if differentiate:
         return ad.hue_difference(
-            xp, coordinates, unit_vectors, roots, delta_H_p, orientation, signed=True
+            xp,
+            coordinates,
+            unit_vectors,
+            roots,
+            delta_H_p,
+            # At 180 degrees the cross product vanishes. The signed arc
+            # still determines the derivative along either radius.
+            orientation=xp.where(
+                orientation == 0,
+                xp.astype(_sign(xp, delta_h_p), orientation.dtype),
+                orientation,
+            ),
+            signed=True,
         )
     return delta_H_p
 
@@ -1562,7 +1882,13 @@ dH=np.float64(0.0022239...))
         )
 
     values = evaluate(
-        _CIE2000, Lab_1, Lab_2, *factors, distance_only=not additional_data
+        _CIE2000,
+        Lab_1,
+        Lab_2,
+        *factors,
+        mode=EvaluationMode.DISTANCE_AND_COMPONENTS
+        if additional_data
+        else EvaluationMode.DISTANCE,
     )
     return DeltaE_Specification_CIE2000(*values) if additional_data else values[0]
 
@@ -1584,29 +1910,42 @@ def _CIE2000_factor(name: str, value: float | None) -> float:
 
 
 def _CIE2000(
-    xp: typing.Any,
-    first: typing.Any,
-    second: typing.Any,
-    k_L: float,
-    k_C: float,
-    k_H: float,
-    *,
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
+    *factors: float,
+    mode: EvaluationMode,
+    differentiate: bool,
+) -> Values:
+    """Evaluate CIEDE2000 with the specified parametric factors."""
+    if mode is EvaluationMode.INTERMEDIATES:
+        return _CIE2000_intermediates(xp, first, second, differentiate=differentiate)
+    return _distance_values(
+        _CIE2000_values,
+        xp,
+        first,
+        second,
+        *factors,
+        mode=mode,
+        differentiate=differentiate,
+    )
+
+
+def _CIE2000_values(
+    xp: ProtocolArrayNamespace,
+    first: NDArrayFloat,
+    second: NDArrayFloat,
+    *factors: float,
+    mode: EvaluationMode,
     differentiate: bool,
     widened_chroma: bool = False,
-) -> tuple:
+) -> DistanceValues:
     """Combine the weighted CIEDE2000 differences with the rotation term."""
-    attributes, undefined_distance, cartesian = _terms_CIE2000(
+    k_L, k_C, k_H = factors
+    attributes, gradient = _terms_CIE2000(
         xp, first, second, differentiate=differentiate, widened_chroma=widened_chroma
     )
-    (
-        (S_L, _),
-        (S_C, _),
-        (S_H, _),
-        (delta_L_p, undefined_L),
-        (delta_C_p, undefined_C),
-        (delta_H_p, undefined_H),
-        (R_T, _),
-    ) = attributes
+    S_L, S_C, S_H, delta_L_p, delta_C_p, delta_H_p, R_T = attributes
     dL = delta_L_p / (k_L * S_L)
     chroma_scale = S_C if k_C == 1 else k_C * S_C
     hue_scale = S_H if k_H == 1 else k_H * S_H
@@ -1621,40 +1960,57 @@ def _CIE2000(
     large = (xp.abs(dL) >= bound) | (xp.abs(dC) >= bound) | (xp.abs(dH) >= bound)
     safe_dL, safe_dC, safe_dH = (xp.where(large, 0, v) for v in (dL, dC, dH))
     dE_squared = safe_dL**2 + safe_dC**2 + safe_dH**2 + R_T * safe_dC * safe_dH
-    fallback = large | (dE_squared < float(xp.finfo(dL.dtype).tiny))
+    fallback = large | (dE_squared < float(xp.finfo(dL.dtype).smallest_normal))
     if all_eager(xp, ~fallback):
         distance = xp.sqrt(dE_squared)
     else:
         direct = xp.sqrt(xp.where(fallback, 1, dE_squared))
         scaled = length(length(dL, dC + R_T * dH / 2), dH * xp.sqrt(1 - R_T**2 / 4))
         distance = xp.where(fallback, scaled, direct)
-    if differentiate:
-        delta_a, delta_b, smaller_chroma, scale_difference = cartesian
+    if gradient is not None:
+        scale_difference = gradient.scale_difference
         if k_C != 1 or k_H != 1:
             # Factor k_H*S_H - k_C*S_C to retain the small difference
             # near neutral even when both unscaled weights round to one.
             scale_difference = k_H * scale_difference + (k_H - k_C) * S_C
         close = _cartesian_gradient_mask(
-            xp, (delta_a, delta_b), smaller_chroma, hue_scale, scale_difference
+            xp,
+            gradient.displacement,
+            gradient.smaller_chroma,
+            hue_scale,
+            scale_difference,
         )
         if not all_eager(xp, ~close):
             distance = ad.cartesian_distance(
                 xp,
                 distance,
                 (dL, dC, dH),
-                (delta_a, delta_b),
-                close,
-                (chroma_scale, hue_scale),
-                scale_difference,
-                R_T,
+                gradient.displacement,
+                close=close,
+                scales=(chroma_scale, hue_scale),
+                scale_difference=scale_difference,
+                rotation_term=R_T,
             )
-    # Weighting each difference preserves its corresponding domain.
-    return (
-        (distance, undefined_distance),
-        (dL, undefined_L),
-        (dC, undefined_C),
-        (dH, undefined_H),
-    )
+        neutral_1, neutral_2 = gradient.neutral_1, gradient.neutral_2
+        opposite, red_wrap = gradient.opposite, gradient.red_wrap
+        wrap = red_wrap & ((delta_C_p != 0) | (delta_H_p != 0))
+        ref = (first[..., 1], first[..., 2])
+        sample = (second[..., 1], second[..., 2])
+        distance = mark_undefined(
+            xp,
+            distance,
+            *_hue_partials(ref, neutral_1 & ~neutral_2, opposite | wrap),
+            *_hue_partials(sample, neutral_2 & ~neutral_1, opposite | wrap),
+        )
+        if mode is EvaluationMode.DISTANCE_AND_COMPONENTS:
+            dC = mark_undefined(xp, dC, (neutral_1, ref), (neutral_2, sample))
+            dH = mark_undefined(
+                xp,
+                dH,
+                *_hue_partials(ref, neutral_1 & ~neutral_2, opposite),
+                *_hue_partials(sample, neutral_2 & ~neutral_1, opposite),
+            )
+    return (distance,) if mode is EvaluationMode.DISTANCE else (distance, dL, dC, dH)
 
 
 @dataclass
@@ -1762,9 +2118,9 @@ def delta_E_CMC(
         differentiation we choose a zero Lab gradient there. This first-order
         convention gives a zero gradient when the returned distance is squared.
         Higher derivatives at the match require separate treatment.
-    -   When only one colour is neutral, chromatic derivatives of the distance
-        and diagnostic hue difference remain undefined. No symmetric-gradient
-        convention is selected for those inputs.
+    -   When only one colour is neutral, derivatives of the distance and
+        diagnostic hue difference with respect to that colour's chromatic
+        coordinates remain undefined.
 
     References
     ----------
@@ -1788,12 +2144,14 @@ dH=np.float64(0.0037676...))
     """
 
     values = evaluate(
-        _weighted_LCH if additional_data else _weighted_LCH_distance,
+        _weighted_LCH,
         Lab_1,
         Lab_2,
         _weights_CMC,
         variable_parameters=(l, c),
-        distance_only=not additional_data,
+        mode=EvaluationMode.DISTANCE_AND_COMPONENTS
+        if additional_data
+        else EvaluationMode.DISTANCE,
     )
     return DeltaE_Specification_CMC(*values) if additional_data else values[0]
 
@@ -1818,7 +2176,7 @@ def _weights_CMC(
     denominator = 1 + 0.0131 * C_1
     chroma_scale = 0.0638 * C_1 / denominator + 0.638
     if differentiate:
-        chroma_scale = ad.with_partials(
+        chroma_scale = with_partials(
             xp, chroma_scale, (C_1,), (0.0638 / denominator / denominator,)
         )
         angle = ad.hue_degrees(xp, a_1, b_1, C_1)

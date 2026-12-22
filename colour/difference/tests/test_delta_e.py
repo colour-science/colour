@@ -24,8 +24,7 @@ import numpy as np
 import pytest
 
 from colour.algebra import euclidean_distance
-from colour.constants import TOLERANCE_ABSOLUTE_TESTS
-from colour.difference import _delta_e_derivatives as ad
+from colour.constants import DTYPE_FLOAT_DEFAULT, TOLERANCE_ABSOLUTE_TESTS
 from colour.difference import _delta_e_evaluation as evaluation
 from colour.difference import (
     delta_E,
@@ -41,11 +40,13 @@ from colour.difference import (
 from colour.difference.delta_e import intermediate_attributes_CIE2000
 from colour.utilities import (
     ColourUsageWarning,
+    array_api_enable,
     array_namespace,
     as_ndarray,
     caching_enable,
     domain_range_scale,
     ignore_numpy_errors,
+    set_default_float_dtype,
     xp_as_array,
     xp_assert_close,
     xp_reshape,
@@ -69,6 +70,210 @@ __all__ = [
 ]
 
 
+def test_delta_E_array_api_strict() -> None:
+    """Evaluate scalar distances and diagnostics without optional namespace dtypes."""
+    pytest.importorskip("array_api_compat")
+    xp = pytest.importorskip("array_api_strict")
+    first = xp.asarray([50, 5, 10], dtype=xp.float64)
+    second = xp.asarray([55, 3, 4], dtype=xp.float64)
+    metrics = delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC
+    for metric in metrics:
+        expected = metric(np.array([50.0, 5.0, 10.0]), np.array([55.0, 3.0, 4.0]))
+        with array_api_enable(True):
+            result = metric(first, second)
+            assert result.dtype == xp.float64
+            np.testing.assert_allclose(as_ndarray(result), expected)
+            np.testing.assert_allclose(
+                as_ndarray(metric(first, second, additional_data=True).dE), expected
+            )
+
+
+def test_delta_E_torch_fullgraph(xp: ModuleType) -> None:
+    """Compile the ordinary CPU forward path with no graph breaks."""
+    if xp.__name__ != "torch" or xp.get_default_device().type != "cpu":
+        pytest.skip("Requires PyTorch on CPU.")
+
+    first = xp.tensor([50, 5, 10], dtype=xp.float64)
+    second = xp.tensor([55, 3, 4], dtype=xp.float64)
+    # Keep namespace cache population outside the graph, even in isolation.
+    with caching_enable(False):
+        for metric in (delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC):
+            compiled = xp.compile(metric, backend="eager", fullgraph=True)
+            xp.testing.assert_close(compiled(first, second), metric(first, second))
+
+
+def test_delta_E_broadcast_diagnostic_jvp(xp: ModuleType) -> None:
+    """Match pairwise diagnostic tangents when either Lab operand broadcasts."""
+    if xp.__name__ == "jax.numpy":
+        jvp = pytest.importorskip("jax").jvp
+    elif xp.__name__ == "torch":
+        jvp = xp.func.jvp
+    else:
+        pytest.skip("Requires forward-mode differentiation.")
+
+    reference = xp_as_array([50.0, 5.0, 10.0], xp=xp)
+    samples = xp_as_array([[55.0, 3.0, 4.0], [52.0, 4.0, 9.0]], xp=xp)
+    for metric in (delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC):
+
+        def diagnostics(
+            a: typing.Any, b: typing.Any, metric: Callable = metric
+        ) -> tuple:
+            return tuple(metric(a, b, additional_data=True).values)
+
+        for sample_first in (False, True):
+            inputs = (samples, reference) if sample_first else (reference, samples)
+            tangents = tuple(xp.ones_like(v) for v in inputs)
+            _, actual = jvp(diagnostics, inputs, tangents)
+            rows = []
+            for sample in samples:
+                pair = (sample, reference) if sample_first else (reference, sample)
+                _, result = jvp(diagnostics, pair, tuple(xp.ones_like(v) for v in pair))
+                rows.append(result)
+            for value, expected in zip(actual, zip(*rows, strict=True), strict=True):
+                xp_assert_close(
+                    value, xp.stack(expected), atol=TOLERANCE_ABSOLUTE_TESTS
+                )
+
+
+def test_delta_E_selected_batch_gradient(xp: ModuleType, autodiff: Callable) -> None:
+    """An unused singular row contributes zero to a broadcast Lab gradient."""
+    for metric, singular in (
+        (delta_E_CIE1994, [55, 0, 0]),
+        (delta_E_CIE2000, [55, -5, -10]),
+        (delta_E_CMC, [55, 0, 0]),
+    ):
+        for additional_data in (False, True):
+
+            def distances(
+                a: typing.Any,
+                b: typing.Any,
+                metric: Callable = metric,
+                additional_data: bool = additional_data,
+            ) -> typing.Any:
+                if additional_data:
+                    return metric(a, b, additional_data=True).dE
+                return metric(a, b)
+
+            def select(a: typing.Any, b: typing.Any) -> typing.Any:
+                return distances(a, b)[0]
+
+            reference, sample = [50.0, 5.0, 10.0], [55.0, 3.0, 4.0]
+            value, actual, _ = autodiff(
+                select, reference, [sample, singular], check=False
+            )
+            expected_value, expected, _ = autodiff(
+                distances, reference, sample, check=False
+            )
+            xp_assert_close(value, expected_value, atol=TOLERANCE_ABSOLUTE_TESTS)
+            xp_assert_close(actual[0], expected[0], atol=TOLERANCE_ABSOLUTE_TESTS)
+            xp_assert_close(actual[1][0], expected[1], atol=TOLERANCE_ABSOLUTE_TESTS)
+            xp_assert_close(actual[1][1], xp.zeros_like(expected[1]), atol=0, rtol=0)
+
+
+def test_delta_E_neutral_pair_smooth_derivatives(
+    autodiff: Callable,
+) -> None:
+    """Retain the smooth Lab operand and CMC weight derivatives at a neutral pair."""
+    chromatic, neutral = [50.0, 5.0, 10.0], [55.0, 0.0, 0.0]
+    for metric in (delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC):
+
+        def distance(chroma: typing.Any, metric: Callable = metric) -> typing.Any:
+            fixed = xp_as_array(neutral, dtype=chroma.dtype, xp=array_namespace(chroma))
+            return metric(chroma, fixed)
+
+        autodiff(distance, chromatic)
+
+    def cmc(lightness: typing.Any, chroma: typing.Any) -> typing.Any:
+        namespace = array_namespace(lightness, chroma)
+        first = xp_as_array(chromatic, dtype=lightness.dtype, xp=namespace)
+        second = xp_as_array(neutral, dtype=lightness.dtype, xp=namespace)
+        return delta_E_CMC(first, second, l=lightness, c=chroma)
+
+    _value, gradients, _ = autodiff(cmc, 2.0, 1.0)
+    xp_assert_close(gradients[0], -0.28789, atol=max(TOLERANCE_ABSOLUTE_TESTS, 5e-6))
+
+
+def test_delta_E_CIE2000_axis_partials(xp: ModuleType, autodiff: Callable) -> None:
+    """Preserve radial derivatives at opposite hues and the red wrap."""
+    first = [[50, 0, 10], [50, 10, 0], [50, 10, 0]]
+    second = [[55, 0, -20], [55, -20, 0], [55, 20, 0]]
+    # Probe the boundary along its smooth coordinate for either operand.
+    for a, b in ((first, second), (second, first)):
+
+        def distance(u: typing.Any, v: typing.Any) -> typing.Any:
+            return delta_E_CIE2000(u, v, additional_data=True).dE
+
+        for metric in (delta_E_CIE2000, distance):
+            _, gradients, inputs = autodiff(metric, a, b, check=False)
+            for index, gradient in enumerate(gradients):
+                step = 0.02 if gradient.dtype == xp.float32 else 1e-4
+                delta = step * xp_as_array([[0, 0, 1], [0, 1, 0], [0, 1, 0]], xp=xp)
+                plus, minus = list(inputs), list(inputs)
+                plus[index] = inputs[index] + delta
+                minus[index] = inputs[index] - delta
+                expected = (metric(*plus) - metric(*minus)) / (2 * step)
+                radial = xp.stack((gradient[0, 2], gradient[1, 1], gradient[2, 1]))
+                xp_assert_close(
+                    radial, expected, atol=max(TOLERANCE_ABSOLUTE_TESTS, 1e-8)
+                )
+                assert xp.isnan(gradient[0, 1])
+                assert xp.all(xp.isnan(gradient[1:, 2]))
+
+
+def test_delta_E_hue_axis_partials(xp: ModuleType, autodiff: Callable) -> None:
+    """Retain zero hue partials when varying a radius or holding a neutral fixed."""
+    for metric in (delta_E_CIE1994, delta_E_CMC, delta_E_CIE2000):
+
+        def hue(a: typing.Any, b: typing.Any, metric: Callable = metric) -> typing.Any:
+            return metric(a, b, additional_data=True).dH
+
+        _, gradients, _ = autodiff(
+            hue, [[50, 0, 0], [50, 0, 10]], [[55, 0, 0], [55, 0, 20]], check=False
+        )
+        for gradient in gradients:
+            assert xp.all(gradient[0] == 0)
+            assert gradient[1, 2] == 0
+            if metric is not delta_E_CIE2000:
+                assert xp.isnan(gradient[1, 1])
+
+
+def test_CIE2000_rotation_with_fixed_neutral(autodiff: Callable) -> None:
+    """Differentiate the full hue of the chromatic operand at a neutral pair."""
+
+    def rotation(lab: typing.Any) -> typing.Any:
+        neutral = xp_as_array([50, 0, 0], dtype=lab.dtype, xp=array_namespace(lab))
+        return intermediate_attributes_CIE2000(lab, neutral).R_T
+
+    autodiff(rotation, [55.0, 10.0, -40.0])
+
+
+def test_delta_E_jax_hessian(xp: ModuleType) -> None:
+    """Retain differentiable partials and a symmetric Hessian at smooth Lab pairs."""
+    if xp.__name__ != "jax.numpy":
+        pytest.skip("Requires JAX.")
+    jax = pytest.importorskip("jax")
+    first = xp.asarray([50, 5, 10], dtype=xp.float64)
+    second = xp.asarray([55, 3, 4], dtype=xp.float64)
+    step = 1e-4
+    for metric in (delta_E_CIE1994, delta_E_CIE2000, delta_E_CMC):
+
+        def distance(a: typing.Any, metric: Callable = metric) -> typing.Any:
+            return metric(a, second)
+
+        gradient = jax.grad(distance)
+        hessian = jax.hessian(distance)(first)
+        expected = xp.stack(
+            [
+                (gradient(first + d) - gradient(first - d)) / (2 * step)
+                for d in xp.eye(3, dtype=first.dtype) * step
+            ],
+            axis=1,
+        )
+        xp_assert_close(jax.jit(gradient)(first), gradient(first), atol=1e-10)
+        xp_assert_close(hessian, hessian.T, atol=1e-10)
+        xp_assert_close(hessian, expected, atol=1e-8)
+
+
 def test_delta_E_torch_no_grad(xp: ModuleType, float_dtype: type) -> None:
     """Skip derivative evaluation during inference and preserve forward tangents."""
 
@@ -87,20 +292,25 @@ def test_delta_E_torch_no_grad(xp: ModuleType, float_dtype: type) -> None:
     with (
         xp.no_grad(),
         patch.object(
-            ad,
-            "differentiable_values",
-            wraps=ad.differentiable_values,
+            delta_e,
+            "_distance_values",
+            wraps=delta_e._distance_values,  # noqa: SLF001
         ) as derivatives,
     ):
         xp_assert_close(delta_E_CMC(first, second, l=lightness), expected)
-        derivatives.assert_not_called()
+        assert not any(
+            call.kwargs["differentiate"] for call in derivatives.call_args_list
+        )
 
         with forward_ad.dual_level():
             dual = forward_ad.make_dual(lightness, xp.ones_like(lightness))
             value, tangent = forward_ad.unpack_dual(delta_E_CMC(first, second, l=dual))
             xp_assert_close(value, expected)
             xp_assert_close(tangent, -expected / 2)
-            derivatives.assert_called_once()
+            assert (
+                sum(call.kwargs["differentiate"] for call in derivatives.call_args_list)
+                == 1
+            )
 
 
 def test_delta_E_value_only_graph(xp: ModuleType, float_dtype: type) -> None:
@@ -116,7 +326,7 @@ def test_delta_E_value_only_graph(xp: ModuleType, float_dtype: type) -> None:
 
     def check_forward(*args: typing.Any, **kwargs: typing.Any) -> tuple:
         values = forward(*args, **kwargs)
-        assert all(value.grad_fn is None for value in values)
+        assert all(typing.cast("typing.Any", value).grad_fn is None for value in values)
         return values
 
     with patch.object(evaluation, "_forward", side_effect=check_forward) as call:
@@ -753,7 +963,8 @@ class TestDelta_E_CIE1994:
         )
         xp_assert_close(value, 0.0)
         for gradient in gradients:
-            assert xp.all(xp.isnan(gradient))
+            assert gradient[0] == 0
+            assert xp.all(xp.isnan(gradient[1:]))
 
     def test_delta_E_CIE1994_large_chroma(
         self, xp: ModuleType, float_dtype: type
@@ -899,29 +1110,6 @@ class TestDelta_E_CIE2000:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
-        neutral = np.array([50.0, 0.0, 0.0])
-        blue = np.array([51.0, 0.0, -40.0])
-        direction = np.array([0.0, -0.5, -np.sqrt(3) / 2])
-        steps = np.array([1e-4, 1e-8, 1e-12])
-        baseline = delta_E_CIE2000(neutral, blue) ** 2
-        changes = np.array(
-            [
-                delta_E_CIE2000(neutral + step * direction, blue) ** 2 - baseline
-                for step in steps
-            ]
-        )
-        slopes = changes / steps
-        assert np.all(np.diff(np.abs(slopes)) > 0)
-        # Changes scale as sqrt(step), giving slopes proportional to 1/sqrt(step).
-        # Independent 80-decimal evaluation of this pair/direction gives the
-        # limiting coefficient of sqrt(step), not a finite ordinary derivative.
-        expected_sqrt_coefficient = -22.02204005385642
-        np.testing.assert_allclose(
-            changes / np.sqrt(steps),
-            expected_sqrt_coefficient,
-            rtol=0.02,
-        )
-
         for perturb_first in (False, True):
             first = xp_as_array([50.0, 0.0, 10.0], xp=xp)
             second = xp_as_array([55.0, 0.0, -20.0], xp=xp)
@@ -948,6 +1136,36 @@ class TestDelta_E_CIE2000:
             jumps = lower - upper
             xp_assert_close(jumps / jumps[-1], xp.ones_like(jumps), rtol=0.005)
             assert bool(xp.all(jumps > 1))
+
+    def test_delta_E_CIE2000_neutral_limit(self, xp: ModuleType) -> None:  # noqa: ARG002
+        """Measure the neutral-limit slope in NumPy float64 on every backend."""
+        neutral = np.array([50.0, 0.0, 0.0])
+        blue = np.array([51.0, 0.0, -40.0])
+        direction = np.array([0.0, -0.5, -np.sqrt(3) / 2])
+        steps = np.array([1e-4, 1e-8, 1e-12])
+        original_dtype = DTYPE_FLOAT_DEFAULT
+        set_default_float_dtype(np.float64)
+        try:
+            baseline = delta_E_CIE2000(neutral, blue) ** 2
+            changes = np.array(
+                [
+                    delta_E_CIE2000(neutral + step * direction, blue) ** 2 - baseline
+                    for step in steps
+                ]
+            )
+        finally:
+            set_default_float_dtype(original_dtype)
+        slopes = changes / steps
+        assert np.all(np.diff(np.abs(slopes)) > 0)
+        # Changes scale as sqrt(step), giving slopes proportional to 1/sqrt(step).
+        # Independent 80-decimal evaluation of this pair/direction gives the
+        # limiting coefficient of sqrt(step), not a finite ordinary derivative.
+        expected_sqrt_coefficient = -22.02204005385642
+        np.testing.assert_allclose(
+            changes / np.sqrt(steps),
+            expected_sqrt_coefficient,
+            rtol=0.02,
+        )
 
     def test_delta_E_CIE2000_factors(self, xp: ModuleType, float_dtype: type) -> None:
         """Weight all components, including the chroma-hue rotation term."""
@@ -1652,7 +1870,9 @@ class TestDelta_E_CIE2000:
                     )
                     assert bool(xp.all(xp.isfinite(value)))
                     for gradient in gradients:
-                        assert bool(xp.all(xp.isnan(gradient)))
+                        assert bool(xp.all(xp.isfinite(gradient[..., 0])))
+                        assert bool(xp.all(xp.isnan(gradient[..., 1])))
+                        assert bool(xp.all(xp.isfinite(gradient[..., 2])))
 
                     crossing_slopes = xp.stack(
                         [
@@ -2240,7 +2460,8 @@ class TestDelta_E_CMC:
         )
         xp_assert_close(value, 0.0)
         for gradient in gradients:
-            assert xp.all(xp.isnan(gradient))
+            assert gradient[0] == 0
+            assert xp.all(xp.isnan(gradient[1:]))
 
         # The fixture skips float64 on MPS; assert precision and device explicitly.
         scale = 1e-13 if float_dtype is np.float32 else 1e-90

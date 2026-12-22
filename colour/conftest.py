@@ -531,7 +531,11 @@ def float64_bindings(float32: None) -> typing.Callable:  # noqa: ARG001
     """
 
     jax = pytest.importorskip("jax")
-    jaxprs_in_params = pytest.importorskip("jax.extend.core").jaxprs_in_params
+    jaxprs_in_params = getattr(
+        pytest.importorskip("jax.extend.core"), "jaxprs_in_params", None
+    )
+    if jaxprs_in_params is None:
+        jaxprs_in_params = jax.core.jaxprs_in_params
 
     def arrays(result: typing.Any) -> typing.Any:
         if dataclasses.is_dataclass(result) and not isinstance(result, type):
