@@ -171,3 +171,18 @@ class TestWriteLUTIridasCube:
             os.path.join(self._temporary_directory, "ACES_Proxy_10_to_ACES.cube")
         )
         assert LUT_4_r == LUT_4_t
+
+    def test_write_lut1d_sequence(self) -> None:
+        """Test that a sequence starting with a 1D LUT exports its first LUT."""
+        first = LUT1D([0.0, 0.25, 1.0], name="Curve")
+        second = LUT1D([1.0, 0.0], name="Invert")
+        sequence = LUTSequence(first, second)
+        direct_path = os.path.join(self._temporary_directory, "direct.cube")
+        sequence_path = os.path.join(self._temporary_directory, "sequence.cube")
+
+        write_LUT_IridasCube(first, direct_path)
+        write_LUT_IridasCube(sequence, sequence_path)
+
+        assert read_LUT_IridasCube(sequence_path) == read_LUT_IridasCube(direct_path)
+        assert sequence[0] is first
+        assert sequence[1] is second
