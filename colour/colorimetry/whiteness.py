@@ -11,7 +11,7 @@ Define *whiteness* index :math:`W` computation methods.
     index :math:`WI` from the specified sample *CIE XYZ* tristimulus values
     using *Taube (1960)* method.
 -   :func:`colour.colorimetry.whiteness_Stensby1968`: Compute *whiteness*
-    index :math:`WI` from the specified sample *CIE L\\*a\\*b\\** colourspace
+    index :math:`WI` from the specified sample *Hunter L,a,b* colour scale
     array using *Stensby (1968)* method.
 -   :func:`colour.colorimetry.whiteness_ASTME313`: Compute *whiteness*
     index :math:`WI` from the specified sample *CIE XYZ* tristimulus values
@@ -63,7 +63,6 @@ from colour.utilities import (
     as_float_array,
     filter_kwargs,
     from_range_100,
-    get_domain_range_scale,
     is_non_ndarray,
     to_domain_100,
     tsplit,
@@ -218,12 +217,12 @@ def whiteness_Stensby1968(
 ) -> Range100:
     """
     Compute the *whiteness* index :math:`WI` of the specified sample
-    *CIE L\\*a\\*b\\** colourspace array using the *Stensby (1968)* method.
+    *Hunter L,a,b* colour scale array using the *Stensby (1968)* method.
 
     Parameters
     ----------
     Lab
-        *CIE L\\*a\\*b\\** colourspace array of the sample.
+        *Hunter L,a,b* colour scale array of the sample.
 
     Returns
     -------
@@ -583,21 +582,9 @@ def whiteness(
     function = WHITENESS_METHODS[method]
 
     if function is whiteness_Stensby1968:
-        from colour.models import XYZ_to_Lab, XYZ_to_xy  # noqa: PLC0415
+        from colour.models import XYZ_to_Hunter_Lab  # noqa: PLC0415
 
-        # XYZ_to_Lab always expects XYZ in [0, 1], convert from reference [0, 100].
-        kwargs.update(
-            {
-                "Lab": XYZ_to_Lab(
-                    XYZ / 100 if get_domain_range_scale() == "reference" else XYZ,
-                    XYZ_to_xy(
-                        XYZ_0 / 100
-                        if get_domain_range_scale() == "reference"
-                        else XYZ_0
-                    ),
-                )
-            }
-        )
+        kwargs.update({"Lab": XYZ_to_Hunter_Lab(XYZ, XYZ_0)})
     elif function in (whiteness_Ganz1979, whiteness_CIE2004):
         from colour.models import XYZ_to_xy  # noqa: PLC0415
 

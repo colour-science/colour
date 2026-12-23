@@ -36,10 +36,10 @@ print(colour.colorimetry.whiteness_Taube1960(XYZ, XYZ_0))
 
 print("\n")
 
-Lab = colour.XYZ_to_Lab(XYZ / 100, colour.XYZ_to_xy(XYZ_0 / 100))
+Lab = colour.XYZ_to_Hunter_Lab(XYZ, XYZ_0)
 message_box(
     f'Computing "whiteness" using "Stensby (1968)" method for given sample '
-    f'"CIE L*a*b*" colourspace array:\n\n\t{Lab}'
+    f'"Hunter L,a,b" colour scale array:\n\n\t{Lab}'
 )
 print(colour.whiteness(XYZ, XYZ_0, method="Stensby 1968"))
 print(colour.colorimetry.whiteness_Stensby1968(Lab))
