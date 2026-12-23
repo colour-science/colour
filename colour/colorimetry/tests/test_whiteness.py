@@ -711,7 +711,7 @@ class TestWhiteness:
         expected = {
             "Berger 1959": 23.70380179,
             "Taube 1960": 151.40717383,
-            "Stensby 1968": 238.89308915,
+            "Stensby 1968": 245.99280480,
             "ASTM E313": 115.74,
             "Ganz 1979": np.array([199.63460714, -57.62080357]),
             "CIE 2004": np.array([136.61314286, -54.90142858]),
@@ -723,6 +723,14 @@ class TestWhiteness:
                 value,
                 atol=TOLERANCE_ABSOLUTE_TESTS,
             )
+
+        # NOTE: "Stensby 1968" uses *Hunter L,a,b* for which a neutral sample
+        # with 81% reflectance is [90, 0, 0].
+        xp_assert_close(
+            whiteness(XYZ_0 * 0.81, XYZ_0, "Stensby 1968"),
+            90,
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
 
     def test_domain_range_scale_whiteness(self, xp: ModuleType) -> None:
         """
