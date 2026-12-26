@@ -122,6 +122,20 @@ matrix_chromatic_adaptation_VonKries` definition.
 
         xp_assert_close(
             matrix_chromatic_adaptation_VonKries(
+                xp_as_array([0.93, 1.00, 0.85], xp=xp),
+                xp_as_array([1.02, 1.00, 0.62], xp=xp),
+                transform="CMCCAT97",
+            ),
+            [
+                [1.09838587, 0.05349006, -0.06469285],
+                [0.07503475, 0.95058956, -0.02396691],
+                [-0.00918347, 0.01310821, 0.72403814],
+            ],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
+        xp_assert_close(
+            matrix_chromatic_adaptation_VonKries(
                 xp_as_array([0.95045593, 1.00000000, 1.08905775], xp=xp),
                 xp_as_array([0.96429568, 1.00000000, 0.82510460], xp=xp),
                 transform="Von Kries",
