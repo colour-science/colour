@@ -1938,6 +1938,53 @@ class TestTableInterpolationTetrahedral:
 table_interpolation_tetrahedral` definition unit tests methods.
     """
 
+    def test_tetrahedron_corner_selection(self, xp: ModuleType) -> None:
+        """Check all axis orders, ties, NaNs, and non-cubic/sliced tables."""
+
+        table = np.arange(8, dtype=float).reshape(2, 2, 2, 1) ** 2
+        table = xp_as_array(np.repeat(table, 3, axis=-1), xp=xp)
+        points = xp_as_array(
+            [
+                [0.75, 0.50, 0.25],
+                [0.75, 0.25, 0.50],
+                [0.50, 0.25, 0.75],
+                [0.50, 0.75, 0.25],
+                [0.25, 0.75, 0.50],
+                [0.25, 0.50, 0.75],
+                [0.50, 0.50, 0.50],
+                [1.00, 0.50, 0.50],
+                [np.nan, 0.50, 0.50],
+                [0.50, np.nan, 0.50],
+                [0.50, 0.50, np.nan],
+            ],
+            xp=xp,
+        )
+        expected = [25.25, 22.5, 18.75, 22.25, 15.5, 14.75, 24.5, 32.5, 0, 0, 0]
+        xp_assert_equal(
+            table_interpolation_tetrahedral(points, table),
+            np.repeat(np.array(expected)[:, None], 3, axis=1),
+        )
+
+        # Non-cubic table exercises distinct axis strides (s1 != s2).
+        non_cubic = np.arange(24, dtype=float).reshape(2, 3, 4, 1) ** 2
+        non_cubic_xp = xp_as_array(np.repeat(non_cubic, 3, axis=-1), xp=xp)
+        xp_assert_equal(
+            table_interpolation_tetrahedral(
+                xp_as_array([[0.75, 0.625, 0.50]], xp=xp), non_cubic_xp
+            ),
+            [[280.5, 280.5, 280.5]],
+        )
+
+        # Non-contiguous sliced table matches its contiguous copy.
+        full = np.arange(3 * 5 * 7, dtype=float).reshape(3, 5, 7, 1) ** 2
+        full_rgb = np.repeat(full, 3, axis=-1)
+        sliced_xp = xp_as_array(full_rgb, xp=xp)[::2, ::2, ::2]
+        contig_xp = xp_as_array(np.ascontiguousarray(full_rgb[::2, ::2, ::2]), xp=xp)
+        xp_assert_equal(
+            table_interpolation_tetrahedral(points, sliced_xp),
+            as_ndarray(table_interpolation_tetrahedral(points, contig_xp)),
+        )
+
     def test_interpolation_tetrahedral(
         self, xp: ModuleType, request: pytest.FixtureRequest
     ) -> None:
