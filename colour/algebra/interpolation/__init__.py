@@ -388,15 +388,6 @@ def table_interpolation_tetrahedral(V_xyz: ArrayLike, table: ArrayLike) -> NDArr
     fx, fy, fz = i_f[:, 0], i_f[:, 1], i_f[:, 2]
     cx, cy, cz = i_c[:, 0], i_c[:, 1], i_c[:, 2]
 
-    # Rank the fractions. A tie gives the corner between the two a zero weight.
-    xy, xz, yz, zy = x > y, x > z, y > z, z > y
-    max_x, max_y = xy & xz, ~xy & ~zy
-    min_x, min_y = ~xy & ~xz, xy & ~yz
-    mid_x, mid_y = ~max_x & ~min_x, xp.where(xy, yz, zy)
-    hi = xp.where(max_x, x, xp.where(max_y, y, z))[:, None]
-    mid = xp.where(mid_x, x, xp.where(mid_y, y, z))[:, None]
-    lo = xp.where(min_x, x, xp.where(min_y, y, z))[:, None]
-
     # Step from opposite corners along the largest and smallest axes using flat indices.
     _, s1, s2, c = table.shape
     s12 = s1 * s2
@@ -406,8 +397,21 @@ def table_interpolation_tetrahedral(V_xyz: ArrayLike, table: ArrayLike) -> NDArr
     dy = (cy - fy) * s2
     dz = cz - fz
     idx_1 = idx_0 + dx + dy + dz
-    idx_a = idx_0 + xp.where(max_x, dx, xp.where(max_y, dy, dz))
-    idx_b = idx_1 - xp.where(min_x, dx, xp.where(min_y, dy, dz))
+
+    # Rank the fractions in two stages, carrying each axis stride alongside.
+    # Ties keep the previous branch order: y >= z when y >= x, and z >= x when x > y.
+    xy = x > y
+    m_xy = xp.where(xy, x, y)
+    n_xy = xp.where(xy, y, x)
+    d_max_xy = xp.where(xy, dx, dy)
+    d_min_xy = xp.where(xy, dy, dx)
+    max_is_xy = xp.where(xy, m_xy > z, m_xy >= z)
+    min_is_z = n_xy > z
+    hi = xp.where(max_is_xy, m_xy, z)[:, None]
+    lo = xp.where(min_is_z, z, n_xy)[:, None]
+    mid = xp.where(max_is_xy, xp.where(min_is_z, n_xy, z), m_xy)[:, None]
+    idx_a = idx_0 + xp.where(max_is_xy, d_max_xy, dz)
+    idx_b = idx_1 - xp.where(min_is_z, dz, d_min_xy)
     result = (
         (1 - hi) * table_flat[idx_0]
         + (hi - mid) * table_flat[idx_a]

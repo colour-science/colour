@@ -1940,7 +1940,6 @@ table_interpolation_tetrahedral` definition unit tests methods.
 
     def test_tetrahedron_corner_selection(self, xp: ModuleType) -> None:
         """Check all axis orders, ties, NaNs, and non-cubic/sliced tables."""
-
         table = np.arange(8, dtype=float).reshape(2, 2, 2, 1) ** 2
         table = xp_as_array(np.repeat(table, 3, axis=-1), xp=xp)
         points = xp_as_array(
