@@ -49,7 +49,6 @@ def _photometry_inputs(
     sd: SpectralDistribution, lef: SpectralDistribution | None
 ) -> tuple[ProtocolArrayNamespace, NDArrayFloat, NDArrayFloat]:
     """Sample the luminous efficiency function at the measured wavelengths."""
-
     lef = optional(lef, SDS_LEFS_PHOTOPIC["CIE 1924 Photopic Standard Observer"])
     extrapolator_kwargs = {"method": "Constant", "left": 0, "right": 0}
 
