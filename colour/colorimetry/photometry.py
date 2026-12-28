@@ -15,6 +15,11 @@ References
 
 from __future__ import annotations
 
+import typing
+
+if typing.TYPE_CHECKING:
+    from colour.hints import NDArrayFloat, ProtocolArrayNamespace
+
 from colour.colorimetry import SDS_LEFS_PHOTOPIC, SpectralDistribution, reshape_sd
 from colour.constants import CONSTANT_K_M
 from colour.utilities import (
@@ -38,6 +43,33 @@ __all__ = [
     "luminous_efficiency",
     "luminous_efficacy",
 ]
+
+
+def _photometry_inputs(
+    sd: SpectralDistribution, lef: SpectralDistribution | None
+) -> tuple[ProtocolArrayNamespace, NDArrayFloat, NDArrayFloat]:
+    """Sample the luminous efficiency function at the measured wavelengths."""
+
+    lef = optional(lef, SDS_LEFS_PHOTOPIC["CIE 1924 Photopic Standard Observer"])
+    extrapolator_kwargs = {"method": "Constant", "left": 0, "right": 0}
+
+    if sd.is_uniform():
+        lef_values = reshape_sd(
+            lef, sd.shape, copy=False, extrapolator_kwargs=extrapolator_kwargs
+        ).values
+    else:
+        # A SpectralShape uses the minimum interval and would add extra samples.
+        lef = lef.copy()
+        lef.extrapolator_kwargs = extrapolator_kwargs
+        lef_values = lef[sd.wavelengths]
+
+    xp = array_namespace(sd.values, lef_values)
+    reference = sd.values if is_non_ndarray(sd.values) else lef_values
+
+    sd_values = xp_as_float_array(sd.values, xp=xp, like=reference)
+    lef_values = xp_as_float_array(lef_values, xp=xp, like=sd_values)
+
+    return xp, sd_values, lef_values
 
 
 def luminous_flux(
@@ -76,20 +108,7 @@ def luminous_flux(
     np.float64(23807.6555273...)
     """
 
-    lef = optional(lef, SDS_LEFS_PHOTOPIC["CIE 1924 Photopic Standard Observer"])
-
-    lef = reshape_sd(
-        lef,
-        sd.shape,
-        copy=False,
-        extrapolator_kwargs={"method": "Constant", "left": 0, "right": 0},
-    )
-
-    xp = array_namespace(sd.values, lef.values)
-    reference = sd.values if is_non_ndarray(sd.values) else lef.values
-
-    sd_values = xp_as_float_array(sd.values, xp=xp, like=reference)
-    lef_values = xp_as_float_array(lef.values, xp=xp, like=sd_values)
+    xp, sd_values, lef_values = _photometry_inputs(sd, lef)
 
     flux = K_m * xp_trapezoid(lef_values * sd_values, x=sd.wavelengths, xp=xp)
 
@@ -133,20 +152,7 @@ def luminous_efficiency(
     np.float64(0.1994393...)
     """
 
-    lef = optional(lef, SDS_LEFS_PHOTOPIC["CIE 1924 Photopic Standard Observer"])
-
-    lef = reshape_sd(
-        lef,
-        sd.shape,
-        copy=False,
-        extrapolator_kwargs={"method": "Constant", "left": 0, "right": 0},
-    )
-
-    xp = array_namespace(sd.values, lef.values)
-    reference = sd.values if is_non_ndarray(sd.values) else lef.values
-
-    sd_values = xp_as_float_array(sd.values, xp=xp, like=reference)
-    lef_values = xp_as_float_array(lef.values, xp=xp, like=sd_values)
+    xp, sd_values, lef_values = _photometry_inputs(sd, lef)
 
     efficiency = xp_trapezoid(
         lef_values * sd_values, x=sd.wavelengths, xp=xp

@@ -63,6 +63,22 @@ class TestLuminousFlux:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
+    def test_luminous_flux_non_uniform(self) -> None:
+        """Test interpolation and zero extrapolation at measured wavelengths."""
+
+        wavelengths = np.array([400, 475, 500, 550, 675, 700, 800])
+        sd = SpectralDistribution(np.ones(wavelengths.size), wavelengths)
+        lef = SpectralDistribution(
+            [0.2, 0.3, 0.4, 0.5, 0.6, 0.7], np.arange(450, 701, 50)
+        )
+        extrapolator_kwargs = lef.extrapolator_kwargs.copy()
+
+        expected = np.trapezoid([0, 0.25, 0.3, 0.4, 0.65, 0.7, 0], x=wavelengths)
+        xp_assert_close(
+            luminous_flux(sd, lef, K_m=1), expected, atol=TOLERANCE_ABSOLUTE_TESTS
+        )
+        assert lef.extrapolator_kwargs == extrapolator_kwargs
+
     def test_luminous_flux_gradients(self, xp: ModuleType, autodiff: Callable) -> None:
         """Test that a finite gradient reaches the spectral values."""
 
@@ -118,6 +134,22 @@ class TestLuminousEfficiency:
             float(luminous_efficiency(SDS_LIGHT_SOURCES["F32T8/TL841 (Triphosphor)"])),
             0.51080919,
             atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
+    def test_luminous_efficiency_non_uniform(self) -> None:
+        """Test photopic weighting on a non-uniform wavelength grid."""
+
+        wavelengths = np.array([450, 470, 490, 500, 530, 560, 620])
+        sd = SpectralDistribution([1, 2, 1, 1, 5, 2, 4], wavelengths)
+        weights = np.array([0.038, 0.09098, 0.20802, 0.323, 0.862, 0.995, 0.381])
+        expected = np.trapezoid(sd.values * weights, x=wavelengths) / np.trapezoid(
+            sd.values, x=wavelengths
+        )
+        xp_assert_close(
+            luminous_efficiency(sd), expected, atol=TOLERANCE_ABSOLUTE_TESTS
+        )
+        xp_assert_close(
+            luminous_efficacy(sd), 683 * expected, atol=TOLERANCE_ABSOLUTE_TESTS
         )
 
     def test_luminous_efficiency_gradients(
