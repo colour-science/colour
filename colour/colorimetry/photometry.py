@@ -39,16 +39,34 @@ __email__ = "colour-developers@colour-science.org"
 __status__ = "Production"
 
 __all__ = [
+    "handle_photometric_arguments",
     "luminous_flux",
     "luminous_efficiency",
     "luminous_efficacy",
 ]
 
 
-def _photometry_inputs(
+def handle_photometric_arguments(
     sd: SpectralDistribution, lef: SpectralDistribution | None
 ) -> tuple[ProtocolArrayNamespace, NDArrayFloat, NDArrayFloat]:
-    """Sample the luminous efficiency function at the measured wavelengths."""
+    """
+    Handle spectral arguments for photometric computations.
+
+    Parameters
+    ----------
+    sd
+        Spectral distribution that supplies the wavelengths and spectral values.
+    lef
+        Luminous efficiency function. If *None*, use the
+        *CIE 1924 Photopic Standard Observer*.
+
+    Returns
+    -------
+    :class:`tuple`
+        Array namespace, spectral values, and luminous efficiency values
+        sampled at the wavelengths of ``sd``. Samples outside the domain of
+        the luminous efficiency function have zero weight.
+    """
     lef = optional(lef, SDS_LEFS_PHOTOPIC["CIE 1924 Photopic Standard Observer"])
     extrapolator_kwargs = {"method": "Constant", "left": 0, "right": 0}
 
@@ -107,7 +125,7 @@ def luminous_flux(
     np.float64(23807.6555273...)
     """
 
-    xp, sd_values, lef_values = _photometry_inputs(sd, lef)
+    xp, sd_values, lef_values = handle_photometric_arguments(sd, lef)
 
     flux = K_m * xp_trapezoid(lef_values * sd_values, x=sd.wavelengths, xp=xp)
 
@@ -151,7 +169,7 @@ def luminous_efficiency(
     np.float64(0.1994393...)
     """
 
-    xp, sd_values, lef_values = _photometry_inputs(sd, lef)
+    xp, sd_values, lef_values = handle_photometric_arguments(sd, lef)
 
     efficiency = xp_trapezoid(
         lef_values * sd_values, x=sd.wavelengths, xp=xp
