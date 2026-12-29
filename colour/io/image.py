@@ -804,6 +804,8 @@ def write_image_Imageio(
     bit_depth
         Bit-depth to write the image at. The image data is converted with
         :func:`colour.io.convert_bit_depth` definition prior to writing.
+        Floating-point image data is clipped to domain [0, 1] when writing
+        unsigned integer bit-depths.
 
     Other Parameters
     ----------------
@@ -860,6 +862,11 @@ def write_image_Imageio(
         # Ensures that "OpenEXR" images are saved as "Float32" according to the
         # image bit-depth.
         kwargs["flags"] = 0x0001
+
+    image = np.asarray(image)
+
+    if bit_depth in ("uint8", "uint16") and np.issubdtype(image.dtype, np.floating):
+        image = np.clip(image, 0, 1)
 
     image = convert_bit_depth(image, bit_depth)
 

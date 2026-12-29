@@ -543,6 +543,19 @@ class TestWriteImageImageio:
         xp_assert_equal(np.squeeze(RGB), target_image)
         xp_assert_equal(source_image, target_image)
 
+        RGB = np.array([[-0.1, -0.0001, 0.5, 1.0001, 1.2]])
+        target_path = os.path.join(self._temporary_directory, "Clipped.png")
+        write_image_Imageio(RGB, target_path, bit_depth="uint8")
+        target_image = read_image_Imageio(target_path, bit_depth="uint8")
+        xp_assert_equal(target_image, np.array([0, 0, 128, 255, 255], dtype=np.uint8))
+
+        target_path = os.path.join(self._temporary_directory, "Clipped.tif")
+        write_image_Imageio(RGB, target_path, bit_depth="uint16")
+        target_image = read_image_Imageio(target_path, bit_depth="uint16")
+        xp_assert_equal(
+            target_image, np.array([0, 0, 32768, 65535, 65535], dtype=np.uint16)
+        )
+
     @pytest.mark.skipif(
         platform.system() == "Linux",
         reason="EXR tests are breaking on Linux",
