@@ -255,10 +255,11 @@ def write_LUT_IridasCube(
             f'using first sequence "LUT":\n{LUT}'
         )
         LUTxD = LUT[0]
-    elif isinstance(LUT, LUT1D):
-        LUTxD = LUT.convert(LUT3x1D)
     else:
         LUTxD = LUT
+
+    if isinstance(LUTxD, LUT1D):
+        LUTxD = LUTxD.convert(LUT3x1D)
 
     attest(
         isinstance(LUTxD, (LUT3x1D, LUT3D)),
