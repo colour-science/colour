@@ -3099,9 +3099,18 @@ def xp_insert(
         indices_sorted = np.full(count, index, dtype=np.intp)
         order = np.arange(count)
     else:
-        # Match NumPy's stable placement of multiple indices, including
-        # negative positions normalised against the expanded output axis.
         positions = indices_host.copy()
+        # NumPy 2.6 validates vector indices against the input axis before
+        # computing output positions. Earlier versions validate the positions.
+        if np.any((positions < -a_axis_length) | (positions > a_axis_length)) and (
+            np.lib.NumpyVersion(np.__version__) >= "2.6.0rc1"
+        ):
+            error = (
+                f"Insertion index is out of bounds for axis {axis} "
+                f"with size {a_axis_length}."
+            )
+            raise IndexError(error)
+
         positions[positions < 0] += a_axis_length
         order = np.argsort(positions, kind="stable")
         count = len(positions)
