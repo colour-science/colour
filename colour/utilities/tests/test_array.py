@@ -2589,27 +2589,34 @@ class TestXpInsert:
 
         # Validate discrete metadata with NumPy's scalar, vector and empty rules.
         base = np.array([10, 20])
+        source = xp_as_array(base, xp=xp)
         for index in (
+            0,
+            -2,
             3,
             -4,
             0.5,
+            [0],
+            [-2],
+            [2, 0],
             [3, 0],
+            [-3, 0],
             [-5, 0],
             [0.0, 1.0],
+            np.array([], dtype=int),
             np.array([], dtype=float),
             np.array([[0, 1]]),
             np.array([0, 2**64 - 1], dtype=np.uint64),
         ):
             try:
-                np.insert(base, np.asarray(index), 99)
+                expected = np.insert(base, np.asarray(index), 99)
             except (IndexError, TypeError, ValueError) as error:
                 with pytest.raises(type(error)):
-                    xp_insert(xp_as_array(base, xp=xp), index, 99, xp=xp)
-        for index in (0, -2, [0], [-2], [2, 0], [-3, 0], [], np.array([], dtype=int)):
-            xp_assert_equal(
-                xp_insert(xp_as_array(base, xp=xp), index, 99, xp=xp),
-                np.insert(base, index, 99),
-            )
+                    xp_insert(source, index, 99, xp=xp)
+            else:
+                xp_assert_equal(xp_insert(source, index, 99, xp=xp), expected)
+
+        xp_assert_equal(xp_insert(source, [], 99, xp=xp), np.insert(base, [], 99))
         for index in (0, [0], []):
             xp_assert_equal(
                 xp_insert(xp_as_array([], xp=xp), index, 99, xp=xp),
