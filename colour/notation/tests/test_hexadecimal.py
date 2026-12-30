@@ -74,12 +74,6 @@ class TestRGB_to_HEX:
             ["#ff0e0e", "#0e0e0e", "#000e00"],
         )
 
-    def test_rounding_RGB_to_HEX(self, xp: ModuleType) -> None:
-        """
-        Test :func:`colour.notation.hexadecimal.RGB_to_HEX` definition
-        rounding to the nearest 8-bit value.
-        """
-
         assert RGB_to_HEX(xp_as_array([0.5, 0.999, 0.001], xp=xp)) == "#80ff00"
 
         # Every 8-bit value must survive a small floating point error.
