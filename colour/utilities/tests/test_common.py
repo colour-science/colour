@@ -430,6 +430,20 @@ class TestFilterKwargs:
 
         assert filter_kwargs(partial(fn_c, b=1), b=1) == {"b": 1}
 
+        def fn_d(a: Any, **kwargs: Any) -> Tuple[Any, dict]:
+            """:func:`filter_kwargs` unit tests :func:`fn_d` definition."""
+
+            return a, kwargs
+
+        assert fn_d(1, **filter_kwargs(fn_d, b=2, c=3)) == (1, {"b": 2, "c": 3})
+
+        def fn_e(a: Any, /, b: float = 0) -> Tuple[Any, float]:
+            """:func:`filter_kwargs` unit tests :func:`fn_e` definition."""
+
+            return a, b
+
+        assert fn_e(1, **filter_kwargs(fn_e, a=2, b=3)) == (1, 3)
+
 
 class TestFilterMapping:
     """
