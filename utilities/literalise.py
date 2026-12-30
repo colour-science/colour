@@ -84,6 +84,10 @@ def literalise(path_module_hints: str = PATH_MODULE_HINTS) -> None:
 
             LiteralOOTFInverse = Literal{sorted(colour.OOTF_INVERSES)}
 
+            LiteralEETF = Literal{sorted(colour.EETFS)}
+
+            LiteralEETFInverse = Literal{sorted(colour.EETF_INVERSES)}
+
             LiteralLUTReadMethod = Literal{sorted(colour.io.LUT_READ_METHODS)}
 
             LiteralLUTWriteMethod = Literal{sorted(colour.io.LUT_WRITE_METHODS)}

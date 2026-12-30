@@ -34,6 +34,8 @@ Annotation Type Hints
     LiteralChromaticAdaptationTransform
     LiteralColourspaceModel
     LiteralDeltaEMethod
+    LiteralEETF
+    LiteralEETFInverse
     LiteralEOTF
     LiteralEOTFInverse
     LiteralFontScaling

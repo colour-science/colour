@@ -13,6 +13,8 @@ if typing.TYPE_CHECKING:
         LiteralLogDecoding,
         LiteralOETF,
         LiteralOETFInverse,
+        LiteralEETF,
+        LiteralEETFInverse,
         LiteralEOTF,
         LiteralEOTFInverse,
         LiteralCCTFEncoding,
@@ -123,7 +125,7 @@ from .itur_bt_2100 import (
     ootf_inverse_BT2100_HLG,
     ootf_inverse_BT2100_PQ,
 )
-from .itur_bt_2408 import eetf_BT2408
+from .itur_bt_2408 import eetf_BT2408, eetf_inverse_BT2408
 from .leica_l_log import log_decoding_LLog, log_encoding_LLog
 from .linear import linear_function
 from .log import (
@@ -320,6 +322,7 @@ __all__ += [
 ]
 __all__ += [
     "eetf_BT2408",
+    "eetf_inverse_BT2408",
 ]
 __all__ += [
     "log_decoding_LLog",
@@ -967,6 +970,118 @@ __all__ += [
     "oetf_inverse",
     "eotf",
     "eotf_inverse",
+]
+
+EETFS: CanonicalMapping = CanonicalMapping({"ITU-R BT.2408": eetf_BT2408})
+EETFS.__doc__ = """
+Supported electrical-electrical transfer functions (EETFs).
+"""
+
+
+def eetf(
+    value: ArrayLike,
+    function: LiteralEETF | str = "ITU-R BT.2408",
+    **kwargs: Any,
+) -> NDArrayFloat:
+    """
+    Apply the specified electrical-electrical transfer function (EETF).
+
+    Parameters
+    ----------
+    value
+        Non-linear signal value.
+    function
+        Electrical-electrical transfer function (EETF).
+
+    Other Parameters
+    ----------------
+    kwargs
+        {:func:`colour.models.eetf_BT2408`},
+        See the documentation of the previously listed definition.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Target display non-linear signal value.
+
+    Examples
+    --------
+    >>> eetf(0.75)  # doctest: +ELLIPSIS
+    np.float64(0.7142427...)
+    >>> eetf(0.75, function="ITU-R BT.2408", L_max=600)
+    ... # doctest: +ELLIPSIS
+    np.float64(0.6711977...)
+    """
+
+    function = validate_method(
+        function,
+        tuple(EETFS),
+        '"{0}" "EETF" is invalid, it must be one of {1}!',
+    )
+
+    callable_ = EETFS[function]
+
+    return callable_(value, **filter_kwargs(callable_, **kwargs))
+
+
+EETF_INVERSES: CanonicalMapping = CanonicalMapping(
+    {"ITU-R BT.2408": eetf_inverse_BT2408}
+)
+EETF_INVERSES.__doc__ = """
+Supported inverse electrical-electrical transfer functions (EETFs).
+"""
+
+
+def eetf_inverse(
+    value: ArrayLike,
+    function: LiteralEETFInverse | str = "ITU-R BT.2408",
+    **kwargs: Any,
+) -> NDArrayFloat:
+    """
+    Apply the specified inverse electrical-electrical transfer function (EETF).
+
+    Parameters
+    ----------
+    value
+        Target display non-linear signal value.
+    function
+        Inverse electrical-electrical transfer function (EETF).
+
+    Other Parameters
+    ----------------
+    kwargs
+        {:func:`colour.models.eetf_inverse_BT2408`},
+        See the documentation of the previously listed definition.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Non-linear signal value.
+
+    Examples
+    --------
+    >>> eetf_inverse(0.7142427042738346)  # doctest: +ELLIPSIS
+    np.float64(0.75...)
+    """
+
+    function = validate_method(
+        function,
+        tuple(EETF_INVERSES),
+        '"{0}" inverse "EETF" is invalid, it must be one of {1}!',
+    )
+
+    callable_ = EETF_INVERSES[function]
+
+    return callable_(value, **filter_kwargs(callable_, **kwargs))
+
+
+__all__ += [
+    "EETFS",
+    "EETF_INVERSES",
+]
+__all__ += [
+    "eetf",
+    "eetf_inverse",
 ]
 
 CCTF_ENCODINGS: CanonicalMapping = CanonicalMapping(

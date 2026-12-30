@@ -125,6 +125,8 @@ __all__ = [
     "LiteralCCTFDecoding",
     "LiteralOOTF",
     "LiteralOOTFInverse",
+    "LiteralEETF",
+    "LiteralEETFInverse",
     "LiteralLUTReadMethod",
     "LiteralLUTWriteMethod",
     "LiteralFontScaling",
@@ -777,6 +779,10 @@ LiteralCCTFDecoding = Literal[
 LiteralOOTF = Literal["ITU-R BT.2100 HLG", "ITU-R BT.2100 PQ"]
 
 LiteralOOTFInverse = Literal["ITU-R BT.2100 HLG", "ITU-R BT.2100 PQ"]
+
+LiteralEETF = Literal["ITU-R BT.2408"]
+
+LiteralEETFInverse = Literal["ITU-R BT.2408"]
 
 LiteralLUTReadMethod = Literal[
     "Cinespace",
