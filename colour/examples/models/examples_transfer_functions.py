@@ -79,4 +79,15 @@ message_box(
     f'Mapping a "PQ" signal to a 1000 cd/m2 display using "BT.2408" EETF and '
     f"given signal value:\n\n\t{E_p}"
 )
+print(colour.eetf(E_p, function="ITU-R BT.2408", L_max=1000))
 print(colour.models.eetf_BT2408(E_p, L_max=1000))
+
+print("\n")
+
+E_4 = 0.71424270
+message_box(
+    f'Recovering a "PQ" signal mapped to a 1000 cd/m2 display using "BT.2408" '
+    f"inverse EETF and given signal value:\n\n\t{E_4}"
+)
+print(colour.eetf_inverse(E_4, function="ITU-R BT.2408", L_max=1000))
+print(colour.models.eetf_inverse_BT2408(E_4, L_max=1000))

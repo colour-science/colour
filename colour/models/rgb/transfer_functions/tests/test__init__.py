@@ -17,6 +17,8 @@ from colour.models.rgb import transfer_functions as transfer
 from colour.models.rgb.transfer_functions import (
     CCTF_DECODINGS,
     CCTF_ENCODINGS,
+    EETF_INVERSES,
+    EETFS,
     EOTF_INVERSES,
     EOTFS,
     LOG_DECODINGS,
@@ -27,6 +29,8 @@ from colour.models.rgb.transfer_functions import (
     OOTFS,
     cctf_decoding,
     cctf_encoding,
+    eetf,
+    eetf_inverse,
 )
 from colour.utilities import ColourUsageWarning, xp_as_array, xp_assert_close
 
@@ -276,6 +280,19 @@ log_encoding_ACESproxy` definition raised exception.
 
 class TestTransferFunctions:
     """Define the transfer functions unit tests methods."""
+
+    def test_electrical_electrical_transfer_functions(self) -> None:
+        """Test the electrical-electrical transfer functions reciprocity."""
+
+        assert sorted(EETFS) == sorted(EETF_INVERSES)
+
+        samples = np.linspace(0, 0.99, 1000)
+
+        for name in EETFS:
+            samples_e = eetf(samples, function=name, L_min=0.05, L_max=600)
+            samples_d = eetf_inverse(samples_e, function=name, L_min=0.05, L_max=600)
+
+            xp_assert_close(samples_d, samples, atol=TOLERANCE_ABSOLUTE_TESTS)
 
     def test_transfer_functions(self) -> None:
         """Test the transfer functions reciprocity."""

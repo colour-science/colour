@@ -742,6 +742,18 @@ Electro-Optical Transfer Functions
 Electrical-Electrical Transfer Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+``colour``
+
+.. currentmodule:: colour
+
+.. autosummary::
+    :toctree: generated/
+
+    eetf
+    eetf_inverse
+    EETF_INVERSES
+    EETFS
+
 ``colour.models``
 
 .. currentmodule:: colour.models
@@ -750,6 +762,7 @@ Electrical-Electrical Transfer Functions
     :toctree: generated/
 
     eetf_BT2408
+    eetf_inverse_BT2408
 
 Opto-Optical Transfer Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
