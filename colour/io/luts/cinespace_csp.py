@@ -419,6 +419,24 @@ def write_LUT_Cinespace(
             csp_file.writelines(
                 f"{format_array_as_row(array, decimals)}\n" for array in table
             )
+        elif LUT[0].is_domain_explicit():
+            # The samples are written as a "PreLUT" normalised to range [0, 1]
+            # followed by a table with 2 entries scaling it to the "LUT" range.
+            domain, table = LUT[0].domain, LUT[0].table
+            table_min, table_max = np.nanmin(table), np.nanmax(table)
+            table_range = table_max - table_min
+            table = (table - table_min) / (table_range if table_range != 0 else 1)
+
+            for i, size in enumerate(_ragged_size(domain)):
+                csp_file.write(f"{size}\n")
+                csp_file.write(f"{format_array_as_row(domain[:size, i], decimals)}\n")
+                csp_file.write(f"{format_array_as_row(table[:size, i], decimals)}\n")
+
+            csp_file.write("\n2\n")
+            csp_file.writelines(
+                f"{format_array_as_row([value] * 3, decimals)}\n"
+                for value in (table_min, table_max)
+            )
         else:
             for i in range(3):
                 csp_file.write("2\n")
