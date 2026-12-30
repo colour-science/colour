@@ -22,16 +22,26 @@ import typing
 import numpy as np
 
 if typing.TYPE_CHECKING:
-    from colour.hints import ArrayLike, List, NDArrayFloat, NDArrayInt, PathLike
+    from colour.hints import (
+        Any,
+        ArrayLike,
+        DTypeFloat,
+        List,
+        NDArrayFloat,
+        NDArrayInt,
+        PathLike,
+    )
 
 from colour.io.luts import LUT1D, LUT3D, LUT3x1D, LUTSequence
 from colour.utilities import (
+    array_namespace,
     as_float_array,
     as_int_array,
     attest,
     format_array_as_row,
     tsplit,
     tstack,
+    xp_as_array,
 )
 
 __author__ = "Colour Developers"
@@ -45,6 +55,56 @@ __all__ = [
     "read_LUT_Cinespace",
     "write_LUT_Cinespace",
 ]
+
+
+class _CinespaceInterpolator:
+    """Interpolate 1D samples as in the Rising Sun Research LUT library."""
+
+    def __init__(
+        self,
+        x: NDArrayFloat,
+        y: NDArrayFloat,
+        dtype: type[DTypeFloat] | None = None,
+        **kwargs: Any,  # noqa: ARG002
+    ) -> None:
+        self.x = as_float_array(x, dtype)
+        self.y = as_float_array(y, dtype)
+
+    def __call__(self, x: ArrayLike) -> NDArrayFloat:
+        """Evaluate the piecewise polynomial at the specified points."""
+
+        xp = array_namespace(self.x, self.y)
+        query = xp_as_array(x, dtype=self.x.dtype, xp=xp, like=self.x)
+        if self.x.shape[0] == 1:
+            return xp.broadcast_to(self.y[0], query.shape)
+
+        width = self.x[1:] - self.x[:-1]
+        delta = self.y[1:] - self.y[:-1]
+        index = xp.clip(
+            xp.searchsorted(self.x, query, side="right") - 1, 0, width.shape[0] - 1
+        )
+        t = (query - self.x[index]) / width[index]
+        if self.x.shape[0] == 2:
+            return self.y[0] + t * delta[0]
+
+        # Centred slopes give the cubic Hermite interior intervals. The
+        # endpoint slopes reduce the first and last intervals to quadratics.
+        interior = (self.y[2:] - self.y[:-2]) / (self.x[2:] - self.x[:-2])
+        slopes = xp.concat(
+            (
+                2 * delta[:1] / width[:1] - interior[:1],
+                interior,
+                2 * delta[-1:] / width[-1:] - interior[-1:],
+            )
+        )
+        left = slopes[:-1] * width
+        right = slopes[1:] * width
+        quadratic = 3 * delta - 2 * left - right
+        cubic = left + right - 2 * delta
+
+        return self.y[index] + t * (
+            left[index] + t * (quadratic[index] + t * cubic[index])
+        )
 
 
 def read_LUT_Cinespace(path: str | PathLike) -> LUT3x1D | LUT3D | LUTSequence:
@@ -62,6 +122,12 @@ def read_LUT_Cinespace(path: str | PathLike) -> LUT3x1D | LUT3D | LUTSequence:
     :class:`colour.LUTSequence`
         :class:`LUT3x1D`, :class:`LUT3D`, or :class:`LUTSequence`
         class instance.
+
+    Notes
+    -----
+    Forward evaluation of 1D tables and shapers follows the *Rising Sun
+    Research* interpolation, with linear interpolation for two samples and
+    quadratic end intervals and cubic interior intervals for longer tables.
 
     References
     ----------
@@ -206,6 +272,7 @@ def read_LUT_Cinespace(path: str | PathLike) -> LUT3x1D | LUT3D | LUTSequence:
             name=title,
             comments=comments,
             table=table,
+            interpolator=_CinespaceInterpolator,
         )
 
     elif is_3D:
@@ -216,7 +283,9 @@ def read_LUT_Cinespace(path: str | PathLike) -> LUT3x1D | LUT3D | LUTSequence:
         table = np.reshape(table, (size[0], size[1], size[2], 3), order="F")
 
         LUT = LUTSequence(
-            LUT3x1D(pre_table, shaper_name, pre_domain),
+            LUT3x1D(
+                pre_table, shaper_name, pre_domain, interpolator=_CinespaceInterpolator
+            ),
             LUT3D(table, cube_name, comments=comments),
         )
 
@@ -230,14 +299,27 @@ def read_LUT_Cinespace(path: str | PathLike) -> LUT3x1D | LUT3D | LUTSequence:
             pre_table = pre_table * (table_max - table_min)
             pre_table = pre_table + table_min
 
-            LUT = LUT3x1D(pre_table, title, pre_domain, comments=comments)
+            LUT = LUT3x1D(
+                pre_table,
+                title,
+                pre_domain,
+                comments=comments,
+                interpolator=_CinespaceInterpolator,
+            )
         else:
             pre_name = f"{title} - PreLUT"
             table_name = f"{title} - Table"
 
             LUT = LUTSequence(
-                LUT3x1D(pre_table, pre_name, pre_domain),
-                LUT3x1D(table, table_name, comments=comments),
+                LUT3x1D(
+                    pre_table, pre_name, pre_domain, interpolator=_CinespaceInterpolator
+                ),
+                LUT3x1D(
+                    table,
+                    table_name,
+                    comments=comments,
+                    interpolator=_CinespaceInterpolator,
+                ),
             )
 
     return LUT
