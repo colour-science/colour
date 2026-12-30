@@ -739,6 +739,18 @@ Electro-Optical Transfer Functions
     eotf_sRGB
     eotf_ST2084
 
+Electrical-Electrical Transfer Functions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``colour.models``
+
+.. currentmodule:: colour.models
+
+.. autosummary::
+    :toctree: generated/
+
+    eetf_BT2408
+
 Opto-Optical Transfer Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
