@@ -3077,23 +3077,24 @@ def xp_insert(
         indices_sorted = np.full(count, index, dtype=np.intp)
         order = np.arange(count)
     else:
-        # Match NumPy's stable placement of multiple indices, including
-        # negative positions normalised against the expanded output axis.
-        positions = indices_host.copy()
-        positions[positions < 0] += a_axis_length
+        # Match *NumPy* 2.6 and above, where every index must be in range
+        # [-n, n] with *n* the axis length, as for a single index.
+        is_out_of_bounds = (indices_host < -a_axis_length) | (
+            indices_host > a_axis_length
+        )
+        if np.any(is_out_of_bounds):
+            error = (
+                f"Index {indices_host[is_out_of_bounds][0]} is out of bounds for "
+                f"axis {axis} with size {a_axis_length}."
+            )
+            raise IndexError(error)
+        positions = np.where(
+            indices_host < 0, indices_host + a_axis_length, indices_host
+        )
+        # *NumPy* preserves the order of the values inserted at the same index.
         order = np.argsort(positions, kind="stable")
         count = len(positions)
-        positions[order] += np.arange(count)
-        output_length = a_axis_length + count
-        if np.any(positions < -output_length) or np.any(positions >= output_length):
-            error = "Insertion index is out of bounds for the output axis."
-            raise IndexError(error)
-        positions = np.where(positions < 0, positions + output_length, positions)
-        if len(np.unique(positions)) != count:
-            error = "Insertion indices leave an incompatible output shape."
-            raise ValueError(error)
-        order = np.argsort(positions, kind="stable")
-        indices_sorted = positions[order] - np.arange(count)
+        indices_sorted = positions[order]
 
     shape_values = list(a_array.shape)
     shape_values[axis] = count

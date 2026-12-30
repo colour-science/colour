@@ -2512,19 +2512,40 @@ class TestXpInsert:
             3,
             -4,
             0.5,
-            [3, 0],
-            [-5, 0],
             [0.0, 1.0],
             np.array([], dtype=float),
             np.array([[0, 1]]),
-            np.array([0, 2**64 - 1], dtype=np.uint64),
         ):
             try:
                 np.insert(base, np.asarray(index), 99)
             except (IndexError, TypeError, ValueError) as error:
                 with pytest.raises(type(error)):
                     xp_insert(xp_as_array(base, xp=xp), index, 99, xp=xp)
-        for index in (0, -2, [0], [-2], [2, 0], [-3, 0], [], np.array([], dtype=int)):
+        # *NumPy* 2.6 and above reject any index out of range [-n, n], previous
+        # versions accept some of them when there are multiple indices.
+        if not is_numpy_namespace(xp) or np.lib.NumpyVersion(np.__version__) >= "2.6.0":
+            for index in (
+                [3, 0],
+                [0, 3],
+                [-3, 0],
+                [-5, 0],
+                [-5, -5],
+                np.array([0, 2**64 - 1], dtype=np.uint64),
+            ):
+                with pytest.raises(IndexError):
+                    xp_insert(xp_as_array(base, xp=xp), index, 99, xp=xp)
+        for index in (
+            0,
+            -2,
+            [0],
+            [-2],
+            [2, 0],
+            [-2, 0],
+            [1, -1],
+            [2, -1],
+            [],
+            np.array([], dtype=int),
+        ):
             xp_assert_equal(
                 xp_insert(xp_as_array(base, xp=xp), index, 99, xp=xp),
                 np.insert(base, index, 99),
