@@ -71,3 +71,12 @@ message_box(
     f"video component signal value:\n\n\t{N}"
 )
 print(colour.gamma_function(N, 2.2))
+
+print("\n")
+
+E_p = 0.75
+message_box(
+    f'Mapping a "PQ" signal to a 1000 cd/m2 display using "BT.2408" EETF and '
+    f"given signal value:\n\n\t{E_p}"
+)
+print(colour.models.eetf_BT2408(E_p, L_max=1000))
