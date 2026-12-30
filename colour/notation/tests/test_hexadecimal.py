@@ -11,6 +11,7 @@ if typing.TYPE_CHECKING:
 import numpy as np
 
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
+from colour.models import XYZ_to_sRGB, sRGB_to_XYZ
 from colour.notation.hexadecimal import HEX_to_RGB, RGB_to_HEX
 from colour.utilities import (
     as_ndarray,
@@ -46,7 +47,7 @@ class TestRGB_to_HEX:
 
         assert (
             RGB_to_HEX(xp_as_array([0.45620519, 0.03081071, 0.04091952], xp=xp))
-            == "#74070a"
+            == "#74080a"
         )
 
         assert (
@@ -70,8 +71,25 @@ class TestRGB_to_HEX:
                     xp=xp,
                 )
             ),
-            ["#fe0e0e", "#0e0e0e", "#000e00"],
+            ["#ff0e0e", "#0e0e0e", "#000e00"],
         )
+
+    def test_rounding_RGB_to_HEX(self, xp: ModuleType) -> None:
+        """
+        Test :func:`colour.notation.hexadecimal.RGB_to_HEX` definition
+        rounding to the nearest 8-bit value.
+        """
+
+        assert RGB_to_HEX(xp_as_array([0.5, 0.999, 0.001], xp=xp)) == "#80ff00"
+
+        # Every 8-bit value must survive a small floating point error.
+        HEX = np.array([f"#{i:02x}{i:02x}{i:02x}" for i in range(256)])
+        for error in (-1e-4, 1e-4):
+            RGB = np.clip(HEX_to_RGB(HEX) + error, 0, 1)
+            xp_assert_equal(RGB_to_HEX(xp_as_array(RGB, xp=xp)), HEX)
+
+        RGB = XYZ_to_sRGB(sRGB_to_XYZ(HEX_to_RGB("#aaddff")))
+        assert RGB_to_HEX(RGB) == "#aaddff"
 
     def test_n_dimensional_RGB_to_HEX(self, xp: ModuleType) -> None:
         """

@@ -100,7 +100,9 @@ def RGB_to_HEX(RGB: Domain1) -> NDArrayStr:
 
     to_HEX = np.vectorize("{:02x}".format)
 
-    HEX = to_HEX(as_int_array(as_ndarray(RGB) * 255, dtype=np.uint8)).astype(object)
+    HEX = to_HEX(as_int_array(np.around(as_ndarray(RGB) * 255), dtype=np.uint8)).astype(
+        object
+    )
 
     return np.asarray("#") + HEX[..., 0] + HEX[..., 1] + HEX[..., 2]
 
