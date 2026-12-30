@@ -330,9 +330,10 @@ class TestConvert:
     @pytest.mark.skipif(not is_networkx_installed(), reason="Requires NetworkX.")
     def test_float32_convert(self, float64_bindings: Callable) -> None:
         """
-        Test that :func:`colour.graph.convert` definition computes no float64
-        intermediates in a float32 session along every conversion from
-        *CIE XYZ*.
+        Test float32 precision along every conversion from *CIE XYZ*.
+
+        Check intermediates for traceable paths and outputs for paths using
+        host operations or data-dependent Python control flow.
         """
 
         import networkx as nx  # noqa: PLC0415
@@ -342,12 +343,27 @@ class TestConvert:
             for specification in CONVERSION_SPECIFICATIONS
         )
 
+        output_only = {
+            "cct",
+            "cqs",
+            "cri",
+            "hexadecimal",
+            "luminous efficacy",
+            "luminous efficiency",
+            "luminous flux",
+            "mired",
+            "munsell colour",
+            "spectral distribution",
+        }
+
         XYZ = [0.20654008, 0.12197225, 0.05136952]
         leaking = [
             node
             for node in sorted(nx.descendants(graph, "cie xyz"))
             if float64_bindings(
-                lambda XYZ, node=node: convert(XYZ, "CIE XYZ", node), XYZ
+                lambda XYZ, node=node: convert(XYZ, "CIE XYZ", node),
+                XYZ,
+                output_only=node in output_only,
             )
         ]
 

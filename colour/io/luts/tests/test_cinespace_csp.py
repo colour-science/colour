@@ -9,6 +9,7 @@ import tempfile
 import numpy as np
 import pytest
 
+from colour.algebra import LinearInterpolator
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.hints import cast
 from colour.io import (
@@ -197,18 +198,13 @@ class TestWriteLUTCinespace:
                 np.array([-1.0, -0.5, 0.0, 0.5, 1.0, np.nan]),
             )
         )
-        LUT_4_t = LUT3x1D(domain=domain, table=domain * 2, name="Ragged Domain")
-        write_LUT_Cinespace(
-            LUT_4_t,
-            os.path.join(self._temporary_directory, "Ragged_Domain.csp"),
-        )
-        LUT_4_r = cast(
-            "LUT3x1D", read_LUT_Cinespace(os.path.join(ROOT_LUTS, "Ragged_Domain.csp"))
-        )
+        LUT_4_r = LUT3x1D(domain=domain, table=domain * 2, name="Ragged Domain")
+        path = os.path.join(self._temporary_directory, "Ragged_Domain.csp")
+        write_LUT_Cinespace(LUT_4_r, path)
+        LUT_4_t = read_LUT_Cinespace(path)
+        assert isinstance(LUT_4_t, LUT3x1D)
         xp_assert_close(LUT_4_t.domain, LUT_4_r.domain, atol=TOLERANCE_ABSOLUTE_TESTS)
-        xp_assert_close(
-            LUT_4_t.table, LUT_4_r.table, atol=max(TOLERANCE_ABSOLUTE_TESTS, 5e-05)
-        )
+        xp_assert_close(LUT_4_t.table, LUT_4_r.table, atol=5e-07)
 
         LUT_5_r = cast(
             "LUTSequence",
@@ -292,48 +288,45 @@ class TestWriteLUTCinespace:
         )
         assert LUT_7_r == LUT_7_t
 
-    def test_write_LUT_Cinespace_explicit_domain(self) -> None:
-        """
-        Test :func:`colour.io.luts.cinespace_csp.write_LUT_Cinespace`
-        definition with 1D and 3x1D *LUTs* using an explicit domain.
-        """
-
         path = os.path.join(self._temporary_directory, "Explicit_Domain.csp")
-
         samples = np.array([0.0, 0.1, 0.5, 1.0])
+        table = np.array([0.0, 0.3, 0.7, 1.0])
         write_LUT_Cinespace(
-            LUT1D(samples**2, "Explicit 1D", samples, comments=["A comment."]), path
+            LUT1D(table, "Explicit 1D", samples, comments=["A comment."]), path
         )
-        LUT_1 = cast("LUT3x1D", read_LUT_Cinespace(path))
-        assert isinstance(LUT_1, LUT3x1D)
-        assert LUT_1.name == "Explicit 1D"
-        assert LUT_1.comments == ["A comment."]
+        LUT_8_t = read_LUT_Cinespace(path)
+        assert isinstance(LUT_8_t, LUT3x1D)
+        assert LUT_8_t.name == "Explicit 1D"
+        assert LUT_8_t.comments == ["A comment."]
         xp_assert_close(
-            LUT_1.domain,
+            LUT_8_t.domain,
             tstack([samples, samples, samples]),
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
         xp_assert_close(
-            LUT_1.table,
-            tstack([samples**2, samples**2, samples**2]),
+            LUT_8_t.table,
+            tstack([table, table, table]),
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+        # Quadratic, cubic and quadratic intervals from the reference library.
+        RGB = np.array([0.05, 0.4, 0.75])
+        xp_assert_close(
+            LUT_8_t.apply(RGB),
+            [0.19, 0.62, 0.8722222222],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+        xp_assert_close(
+            LUT_8_t.apply(RGB, interpolator=LinearInterpolator),
+            [0.15, 0.6, 0.85],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
-        # Ragged domain with table values outside range [0, 1].
-        LUT_2_r = cast(
-            "LUT3x1D", read_LUT_Cinespace(os.path.join(ROOT_LUTS, "Ragged_Domain.csp"))
-        )
-        write_LUT_Cinespace(LUT_2_r, path)
-        LUT_2_t = cast("LUT3x1D", read_LUT_Cinespace(path))
-        assert isinstance(LUT_2_t, LUT3x1D)
-        xp_assert_close(LUT_2_t.domain, LUT_2_r.domain, atol=TOLERANCE_ABSOLUTE_TESTS)
-        xp_assert_close(LUT_2_t.table, LUT_2_r.table, atol=5e-07)
-
         # Constant table.
         write_LUT_Cinespace(LUT1D(np.full(4, 0.5), "Constant", samples), path)
-        LUT_3 = cast("LUT3x1D", read_LUT_Cinespace(path))
+        LUT_9_t = read_LUT_Cinespace(path)
+        assert isinstance(LUT_9_t, LUT3x1D)
         xp_assert_close(
-            LUT_3.table, np.full((4, 3), 0.5), atol=TOLERANCE_ABSOLUTE_TESTS
+            LUT_9_t.table, np.full((4, 3), 0.5), atol=TOLERANCE_ABSOLUTE_TESTS
         )
 
     def test_raise_exception_write_LUT_Cinespace(self) -> None:

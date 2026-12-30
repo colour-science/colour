@@ -550,11 +550,12 @@ class TestWriteImageImageio:
         xp_assert_equal(target_image, np.array([0, 0, 128, 255, 255], dtype=np.uint8))
 
         target_path = os.path.join(self._temporary_directory, "Clipped.tif")
-        write_image_Imageio(RGB, target_path, bit_depth="uint16")
-        target_image = read_image_Imageio(target_path, bit_depth="uint16")
-        xp_assert_equal(
-            target_image, np.array([0, 0, 32768, 65535, 65535], dtype=np.uint16)
-        )
+        for dtype in (np.float64, np.float16):
+            write_image_Imageio(RGB.astype(dtype), target_path, bit_depth="uint16")
+            target_image = read_image_Imageio(target_path, bit_depth="uint16")
+            xp_assert_equal(
+                target_image, np.array([0, 0, 32768, 65535, 65535], dtype=np.uint16)
+            )
 
     @pytest.mark.skipif(
         platform.system() == "Linux",

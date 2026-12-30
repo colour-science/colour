@@ -866,6 +866,10 @@ def write_image_Imageio(
     image = np.asarray(image)
 
     if bit_depth in ("uint8", "uint16") and np.issubdtype(image.dtype, np.floating):
+        if bit_depth == "uint16" and image.dtype == np.float16:
+            # The uint16 scale factor (65535) exceeds the float16 range.
+            image = image.astype(np.float32)
+
         image = np.clip(image, 0, 1)
 
     image = convert_bit_depth(image, bit_depth)

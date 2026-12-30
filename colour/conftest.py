@@ -184,11 +184,12 @@ def xp(request: pytest.FixtureRequest) -> Generator[ModuleType, None, None]:
             finally:
                 torch.set_default_device(default_device)  # pyright: ignore
     elif variant == "torch-mps":
-        with array_api_enable(True):
+        with array_api_enable(True), _float32_session():
+            default_device = torch.get_default_device()  # pyright: ignore
             default_dtype = torch.get_default_dtype()  # pyright: ignore
+            complex_dtype = DTYPE_COMPLEX_DEFAULT
             torch.set_default_dtype(torch.float32)  # pyright: ignore
             torch.set_default_device("mps")  # pyright: ignore
-            set_default_float_dtype(np.float32)
             set_default_complex_dtype(np.complex64)
 
             # Relax test tolerance for float32 precision. A per-test
@@ -231,10 +232,9 @@ def xp(request: pytest.FixtureRequest) -> Generator[ModuleType, None, None]:
             try:
                 yield backend
             finally:
-                torch.set_default_device("cpu")  # pyright: ignore
+                torch.set_default_device(default_device)  # pyright: ignore
                 torch.set_default_dtype(default_dtype)  # pyright: ignore
-                set_default_float_dtype(np.float64)
-                set_default_complex_dtype(np.complex128)
+                set_default_complex_dtype(complex_dtype)
 
                 for module in sys.modules.values():
                     if hasattr(module, "TOLERANCE_ABSOLUTE_TESTS"):
@@ -455,26 +455,27 @@ def autodiff(xp: ModuleType) -> typing.Callable:
     return evaluate
 
 
-@pytest.fixture
-def float32() -> Generator[None, None, None]:
+@contextlib.contextmanager
+def _float32_session() -> Generator[None, None, None]:
     """
     Set :attr:`colour.constants.DTYPE_FLOAT_DEFAULT` to float32.
 
     Datasets loaded and signal interpolators built during the test hold float32
     values. They are discarded on teardown so that later tests rebuild them in
-    float64.
+    the original precision.
     """
 
     def instances(*types: type) -> list:
         return [a for a in gc.get_objects() if issubclass(type(a), types)]
 
     datasets = [(a, dict(a.data)) for a in instances(LazyCanonicalMapping)]
+    dtype = DTYPE_FLOAT_DEFAULT
 
     set_default_float_dtype(np.float32)
     try:
         yield
     finally:
-        set_default_float_dtype(np.float64)
+        set_default_float_dtype(dtype)
 
         for mapping, data in datasets:
             mapping.data.clear()
@@ -485,14 +486,23 @@ def float32() -> Generator[None, None, None]:
 
 
 @pytest.fixture
+def float32() -> Generator[None, None, None]:
+    """Run the test in an isolated float32 session."""
+
+    with _float32_session():
+        yield
+
+
+@pytest.fixture
 def float64_bindings(float32: None) -> typing.Callable:  # noqa: ARG001
     """
     Return a helper counting the float64 bindings a function computes on
     float32 *JAX* inputs in a float32 session.
 
     The function is traced and the float64 bindings of its *jaxpr* are counted.
-    Functions that cannot be traced, e.g. host-bound *SciPy* paths, are
-    evaluated and their float64 outputs counted.
+    Pass ``output_only=True`` for known host-bound functions that cannot be
+    traced. These functions are evaluated eagerly and their float64 outputs
+    counted.
     """
 
     jax = pytest.importorskip("jax")
@@ -518,7 +528,9 @@ def float64_bindings(float32: None) -> typing.Callable:  # noqa: ARG001
             )
         return total
 
-    def count(function: typing.Callable, *inputs: typing.Any) -> int:
+    def count(
+        function: typing.Callable, *inputs: typing.Any, output_only: bool = False
+    ) -> int:
         """Count the float64 bindings of ``function(*inputs)``."""
 
         def evaluate() -> typing.Any:
@@ -532,11 +544,16 @@ def float64_bindings(float32: None) -> typing.Callable:  # noqa: ARG001
             )
 
         with array_api_enable(True):
-            try:
+            if not output_only:
                 return count_jaxpr(jax.make_jaxpr(evaluate)().jaxpr)
-            except Exception:  # noqa: BLE001
-                outputs = jax.tree_util.tree_leaves(evaluate())
+            outputs = jax.tree_util.tree_leaves(evaluate())
 
-        return sum(str(getattr(output, "dtype", "")) == "float64" for output in outputs)
+        output_arrays = (
+            output.range if isinstance(output, (Signal, MultiSignals)) else output
+            for output in outputs
+        )
+        return sum(
+            str(getattr(array, "dtype", "")) == "float64" for array in output_arrays
+        )
 
     return count

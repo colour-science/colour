@@ -37,6 +37,7 @@ if typing.TYPE_CHECKING:
     from colour.hints import (
         Any,
         ArrayLike,
+        Callable,
         Literal,
         NDArrayFloat,
         Self,
@@ -1199,6 +1200,9 @@ class LUT3x1D(AbstractLUT):
         Size of the instantiation time default table, default to 10.
     comments
         Comments to add to the *LUT*.
+    interpolator
+        Default interpolator for forward application. Defaults to
+        :class:`colour.LinearInterpolator`.
 
     Methods
     -------
@@ -1264,11 +1268,14 @@ class LUT3x1D(AbstractLUT):
         domain: ArrayLike | None = None,
         size: ArrayLike | None = None,
         comments: Sequence | None = None,
+        *,
+        interpolator: Callable[..., Any] = LinearInterpolator,
     ) -> None:
         domain = as_float_array(optional(domain, [[0, 0, 0], [1, 1, 1]]))
         size = optional(size, 10)
 
         super().__init__(table, name, 2, domain, size, comments)
+        self.interpolator = interpolator
 
     def _validate_table(self, table: ArrayLike) -> NDArrayFloat:
         """
@@ -1591,14 +1598,15 @@ class LUT3x1D(AbstractLUT):
             kwargs.get("direction", "Forward"), ("Forward", "Inverse")
         )
 
-        interpolator = kwargs.get("interpolator", LinearInterpolator)
-        interpolator_kwargs = kwargs.get("interpolator_kwargs", {})
-        extrapolator = kwargs.get("extrapolator", Extrapolator)
-        extrapolator_kwargs = kwargs.get("extrapolator_kwargs", {})
-
         R, G, B = tsplit(RGB)
 
         LUT = self.invert() if direction == "inverse" else self
+        interpolator = kwargs.get(
+            "interpolator", getattr(LUT, "interpolator", LinearInterpolator)
+        )
+        interpolator_kwargs = kwargs.get("interpolator_kwargs", {})
+        extrapolator = kwargs.get("extrapolator", Extrapolator)
+        extrapolator_kwargs = kwargs.get("extrapolator_kwargs", {})
 
         size = LUT.table.shape[0]
         if LUT.is_domain_explicit():
