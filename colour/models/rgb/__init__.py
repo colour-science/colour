@@ -289,7 +289,13 @@ from .ycbcr import (
     matrix_YCbCr,
     offset_YCbCr,
 )
-from .ycocg import RGB_to_YCoCg, YCoCg_to_RGB
+from .ycocg import (
+    YCGCO_R_METHODS,
+    RGB_to_YCgCo_R,
+    RGB_to_YCoCg,
+    YCgCo_R_to_RGB,
+    YCoCg_to_RGB,
+)
 
 # isort: split
 
@@ -600,7 +606,10 @@ __all__ += [
     "offset_YCbCr",
 ]
 __all__ += [
+    "YCGCO_R_METHODS",
+    "RGB_to_YCgCo_R",
     "RGB_to_YCoCg",
+    "YCgCo_R_to_RGB",
     "YCoCg_to_RGB",
 ]
 __all__ += [

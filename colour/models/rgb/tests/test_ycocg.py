@@ -10,9 +10,15 @@ if typing.TYPE_CHECKING:
 from itertools import product
 
 import numpy as np
+import pytest
 
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
-from colour.models.rgb import RGB_to_YCoCg, YCoCg_to_RGB
+from colour.models.rgb import (
+    RGB_to_YCgCo_R,
+    RGB_to_YCoCg,
+    YCgCo_R_to_RGB,
+    YCoCg_to_RGB,
+)
 from colour.utilities import (
     as_ndarray,
     ignore_numpy_errors,
@@ -32,6 +38,8 @@ __status__ = "Development"
 __all__ = [
     "TestRGB_to_YCoCg",
     "TestYCoCg_to_RGB",
+    "TestRGB_to_YCgCo_R",
+    "TestYCgCo_R_to_RGB",
 ]
 
 
@@ -159,3 +167,232 @@ class TestYCoCg_to_RGB:
         cases = [-1.0, 0.0, 1.0, -np.inf, np.inf, np.nan]
         cases = np.array(list(set(product(cases, repeat=3))))
         YCoCg_to_RGB(cases)
+
+
+class TestRGB_to_YCgCo_R:
+    """
+    Define :func:`colour.models.rgb.ycocg.RGB_to_YCgCo_R` definition unit tests
+    methods.
+    """
+
+    def test_RGB_to_YCgCo_R(self, xp: ModuleType) -> None:
+        """Test :func:`colour.models.rgb.ycocg.RGB_to_YCgCo_R` definition."""
+
+        RGB = xp_as_array(
+            [
+                [0, 0, 0],
+                [255, 255, 255],
+                [255, 128, 0],
+                [0, 255, 0],
+                [255, 0, 255],
+                [13, 200, 77],
+            ],
+            xp=xp,
+        )
+
+        xp_assert_equal(
+            RGB_to_YCgCo_R(RGB, bits=8, method="YCgCo-R"),
+            [
+                [0, 256, 256],
+                [255, 256, 256],
+                [127, 257, 511],
+                [127, 511, 256],
+                [127, 1, 256],
+                [122, 411, 192],
+            ],
+        )
+
+        xp_assert_equal(
+            RGB_to_YCgCo_R(RGB, bits=8, method="YCgCo-Re"),
+            [
+                [0, 512, 512],
+                [255, 512, 512],
+                [127, 513, 767],
+                [127, 767, 512],
+                [127, 257, 512],
+                [122, 667, 448],
+            ],
+        )
+
+        xp_assert_equal(
+            RGB_to_YCgCo_R(RGB, bits=8, method="YCgCo-Ro"),
+            [
+                [0, 256, 256],
+                [255, 256, 256],
+                [127, 257, 511],
+                [127, 511, 256],
+                [127, 1, 256],
+                [122, 411, 192],
+            ],
+        )
+
+    def test_n_dimensional_RGB_to_YCgCo_R(self, xp: ModuleType) -> None:
+        """
+        Test :func:`colour.models.rgb.ycocg.RGB_to_YCgCo_R` definition n-dimensional
+        support.
+        """
+
+        RGB = xp_as_array([255, 128, 0], xp=xp)
+        YCgCo = xp_as_array(as_ndarray(RGB_to_YCgCo_R(RGB)), xp=xp)
+
+        RGB = xp.tile(RGB, (6, 1))
+        YCgCo = xp.tile(YCgCo, (6, 1))
+        xp_assert_equal(RGB_to_YCgCo_R(RGB), YCgCo)
+
+        RGB = xp_reshape(RGB, (2, 3, 3), xp=xp)
+        YCgCo = xp_reshape(YCgCo, (2, 3, 3), xp=xp)
+        xp_assert_equal(RGB_to_YCgCo_R(RGB), YCgCo)
+
+    def test_raise_exception_RGB_to_YCgCo_R(self) -> None:
+        """
+        Test :func:`colour.models.rgb.ycocg.RGB_to_YCgCo_R` definition raised
+        exception.
+        """
+
+        pytest.raises(ValueError, RGB_to_YCgCo_R, [0, 0, 0], 8, "Undefined")
+
+
+class TestYCgCo_R_to_RGB:
+    """
+    Define :func:`colour.models.rgb.ycocg.YCgCo_R_to_RGB` definition unit tests
+    methods.
+    """
+
+    def test_YCgCo_R_to_RGB(self, xp: ModuleType) -> None:
+        """Test :func:`colour.models.rgb.ycocg.YCgCo_R_to_RGB` definition."""
+
+        xp_assert_equal(
+            YCgCo_R_to_RGB(
+                xp_as_array(
+                    [
+                        [0, 256, 256],
+                        [255, 256, 256],
+                        [127, 257, 511],
+                        [127, 511, 256],
+                        [127, 1, 256],
+                        [122, 411, 192],
+                    ],
+                    xp=xp,
+                ),
+                bits=8,
+                method="YCgCo-R",
+            ),
+            [
+                [0, 0, 0],
+                [255, 255, 255],
+                [255, 128, 0],
+                [0, 255, 0],
+                [255, 0, 255],
+                [13, 200, 77],
+            ],
+        )
+
+        xp_assert_equal(
+            YCgCo_R_to_RGB(
+                xp_as_array(
+                    [
+                        [0, 512, 512],
+                        [255, 512, 512],
+                        [127, 513, 767],
+                        [127, 767, 512],
+                        [127, 257, 512],
+                        [122, 667, 448],
+                    ],
+                    xp=xp,
+                ),
+                bits=8,
+                method="YCgCo-Re",
+            ),
+            [
+                [0, 0, 0],
+                [255, 255, 255],
+                [255, 128, 0],
+                [0, 255, 0],
+                [255, 0, 255],
+                [13, 200, 77],
+            ],
+        )
+
+        xp_assert_equal(
+            YCgCo_R_to_RGB(
+                xp_as_array(
+                    [
+                        [0, 256, 256],
+                        [255, 256, 256],
+                        [127, 257, 511],
+                        [127, 511, 256],
+                        [127, 1, 256],
+                        [122, 411, 192],
+                    ],
+                    xp=xp,
+                ),
+                bits=8,
+                method="YCgCo-Ro",
+            ),
+            [
+                [0, 0, 0],
+                [255, 255, 255],
+                [255, 128, 0],
+                [0, 255, 0],
+                [255, 0, 255],
+                [13, 200, 77],
+            ],
+        )
+
+    def test_lossless_YCgCo_R_to_RGB(self, xp: ModuleType) -> None:
+        """
+        Test :func:`colour.models.rgb.ycocg.YCgCo_R_to_RGB` definition lossless
+        reconstruction.
+        """
+
+        for bits in (8, 10, 12, 16):
+            samples = np.linspace(0, 2**bits - 1, 17).astype(int)
+            RGB = np.array(list(product(samples, repeat=3)))
+            for method, bits_C in (
+                ("YCgCo-R", bits + 1),
+                ("YCgCo-Re", bits + 2),
+                ("YCgCo-Ro", bits + 1),
+            ):
+                YCgCo = RGB_to_YCgCo_R(xp_as_array(RGB, xp=xp), bits, method)
+                xp_assert_equal(YCgCo_R_to_RGB(YCgCo, bits, method), RGB)
+
+                YCgCo = as_ndarray(YCgCo)
+                assert np.min(YCgCo) >= 0
+                assert np.max(YCgCo[..., 0]) < 2**bits
+                assert np.max(YCgCo) < 2**bits_C
+
+    def test_clip_YCgCo_R_to_RGB(self, xp: ModuleType) -> None:
+        """
+        Test :func:`colour.models.rgb.ycocg.YCgCo_R_to_RGB` definition clipping of
+        the code values that no *R'G'B'* colour produces.
+        """
+
+        xp_assert_equal(
+            YCgCo_R_to_RGB(xp_as_array([[255, 511, 511], [0, 0, 0]], xp=xp)),
+            [[255, 255, 1], [0, 0, 255]],
+        )
+
+    def test_n_dimensional_YCgCo_R_to_RGB(self, xp: ModuleType) -> None:
+        """
+        Test :func:`colour.models.rgb.ycocg.YCgCo_R_to_RGB` definition n-dimensional
+        support.
+        """
+
+        YCgCo = xp_as_array([127, 257, 511], xp=xp)
+        RGB = xp_as_array(as_ndarray(YCgCo_R_to_RGB(YCgCo)), xp=xp)
+
+        YCgCo = xp.tile(YCgCo, (6, 1))
+        RGB = xp.tile(RGB, (6, 1))
+        xp_assert_equal(YCgCo_R_to_RGB(YCgCo), RGB)
+
+        YCgCo = xp_reshape(YCgCo, (2, 3, 3), xp=xp)
+        RGB = xp_reshape(RGB, (2, 3, 3), xp=xp)
+        xp_assert_equal(YCgCo_R_to_RGB(YCgCo), RGB)
+
+    def test_raise_exception_YCgCo_R_to_RGB(self) -> None:
+        """
+        Test :func:`colour.models.rgb.ycocg.YCgCo_R_to_RGB` definition raised
+        exception.
+        """
+
+        pytest.raises(ValueError, YCgCo_R_to_RGB, [0, 0, 0], 8, "Undefined")
