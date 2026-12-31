@@ -12,16 +12,18 @@ from itertools import product
 import numpy as np
 import pytest
 
-from colour.constants import TOLERANCE_ABSOLUTE_TESTS
+from colour.constants import DTYPE_FLOAT_DEFAULT, TOLERANCE_ABSOLUTE_TESTS
 from colour.models.rgb import (
     RGB_to_YCgCo_R,
     RGB_to_YCoCg,
     YCgCo_R_to_RGB,
     YCoCg_to_RGB,
 )
+from colour.models.rgb.ycocg import offset_YCgCo_R
 from colour.utilities import (
     as_ndarray,
     ignore_numpy_errors,
+    set_default_float_dtype,
     xp_as_array,
     xp_assert_close,
     xp_assert_equal,
@@ -38,6 +40,7 @@ __status__ = "Development"
 __all__ = [
     "TestRGB_to_YCoCg",
     "TestYCoCg_to_RGB",
+    "TestOffset_YCgCo_R",
     "TestRGB_to_YCgCo_R",
     "TestYCgCo_R_to_RGB",
 ]
@@ -167,6 +170,29 @@ class TestYCoCg_to_RGB:
         cases = [-1.0, 0.0, 1.0, -np.inf, np.inf, np.nan]
         cases = np.array(list(set(product(cases, repeat=3))))
         YCoCg_to_RGB(cases)
+
+
+class TestOffset_YCgCo_R:
+    """
+    Define :func:`colour.models.rgb.ycocg.offset_YCgCo_R` definition unit tests
+    methods.
+    """
+
+    def test_offset_YCgCo_R(self) -> None:
+        """Test :func:`colour.models.rgb.ycocg.offset_YCgCo_R` definition."""
+
+        assert offset_YCgCo_R() == 256
+        assert offset_YCgCo_R(8, "YCgCo-Re") == 512
+        assert offset_YCgCo_R(8, "YCgCo-Ro") == 256
+        assert offset_YCgCo_R(12, "YCgCo-Re") == 8192
+
+    def test_raise_exception_offset_YCgCo_R(self) -> None:
+        """
+        Test :func:`colour.models.rgb.ycocg.offset_YCgCo_R` definition raised
+        exception.
+        """
+
+        pytest.raises(ValueError, offset_YCgCo_R, 8, "Undefined")
 
 
 class TestRGB_to_YCgCo_R:
@@ -345,21 +371,29 @@ class TestYCgCo_R_to_RGB:
         reconstruction.
         """
 
-        for bits in (8, 10, 12, 16):
-            samples = np.linspace(0, 2**bits - 1, 17).astype(int)
-            RGB = np.array(list(product(samples, repeat=3)))
-            for method, bits_C in (
-                ("YCgCo-R", bits + 1),
-                ("YCgCo-Re", bits + 2),
-                ("YCgCo-Ro", bits + 1),
-            ):
-                YCgCo = RGB_to_YCgCo_R(xp_as_array(RGB, xp=xp), bits, method)
-                xp_assert_equal(YCgCo_R_to_RGB(YCgCo, bits, method), RGB)
+        # The code values must not go through the default float dtype.
+        default_dtype = DTYPE_FLOAT_DEFAULT
+        for dtype in (np.float16, default_dtype):
+            try:
+                set_default_float_dtype(dtype)
 
-                YCgCo = as_ndarray(YCgCo)
-                assert np.min(YCgCo) >= 0
-                assert np.max(YCgCo[..., 0]) < 2**bits
-                assert np.max(YCgCo) < 2**bits_C
+                for bits in (8, 10, 12, 16):
+                    samples = np.linspace(0, 2**bits - 1, 17).astype(int)
+                    RGB = np.array([[1, 0, 0], *product(samples, repeat=3)])
+                    for method, bits_C in (
+                        ("YCgCo-R", bits + 1),
+                        ("YCgCo-Re", bits + 2),
+                        ("YCgCo-Ro", bits + 1),
+                    ):
+                        YCgCo = RGB_to_YCgCo_R(xp_as_array(RGB, xp=xp), bits, method)
+                        xp_assert_equal(YCgCo_R_to_RGB(YCgCo, bits, method), RGB)
+
+                        YCgCo = as_ndarray(YCgCo)
+                        assert np.min(YCgCo) >= 0
+                        assert np.max(YCgCo[..., 0]) < 2**bits
+                        assert np.max(YCgCo) < 2**bits_C
+            finally:
+                set_default_float_dtype(default_dtype)
 
     def test_clip_YCgCo_R_to_RGB(self, xp: ModuleType) -> None:
         """

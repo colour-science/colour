@@ -617,7 +617,8 @@ MATRIX_COEFFICIENTS_ITUTH273: Dict[int, NDArrayFloat] = {
     # SMPTE ST 240 (1999) See equations 38 to 40.
     #
     8: np.array("YCgCo"),
-    # See equations 44 to 58.
+    # See equations 44 to 58. Also denotes the reversible YCgCo-R when the chroma
+    # bit-depth is one bit greater than that of the luma.
     #
     9: np.array([0.2627, 0.0593]),
     # Rec. ITU-R BT.2020-2 (non-constant luminance) Rec. ITU-R BT.2100-2

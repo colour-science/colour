@@ -32,12 +32,12 @@ import numpy as np
 from colour.algebra import vecmul
 
 if typing.TYPE_CHECKING:
-    from colour.hints import ArrayLike, Literal, NDArrayFloat, NDArrayInt, Tuple
+    from colour.hints import ArrayLike, Literal, NDArrayFloat, NDArrayInt
 
 from colour.utilities import (
     array_namespace,
-    as_float_array,
-    as_int_array,
+    tsplit,
+    tstack,
     validate_method,
 )
 from colour.utilities.documentation import DocstringTuple, is_documentation_building
@@ -55,6 +55,7 @@ __all__ = [
     "RGB_to_YCoCg",
     "YCoCg_to_RGB",
     "YCGCO_R_METHODS",
+    "offset_YCgCo_R",
     "RGB_to_YCgCo_R",
     "YCgCo_R_to_RGB",
 ]
@@ -150,20 +151,37 @@ References
 """
 
 
-def _as_code_values(a: ArrayLike) -> Tuple[NDArrayInt, NDArrayInt, NDArrayInt]:
-    """Return the components of the given array as integer code values."""
+def offset_YCgCo_R(
+    bits: int = 8,
+    method: Literal["YCgCo-R", "YCgCo-Re", "YCgCo-Ro"] | str = "YCgCo-R",
+) -> int:
+    """
+    Compute the *YCgCo-R* colour encoding :math:`C_g` and :math:`C_o` offset
+    for the specified *R'G'B'* bit-depth and variant.
 
-    a = as_float_array(a)
+    Parameters
+    ----------
+    bits
+        *R'G'B'* integer code values bit-depth.
+    method
+        *YCgCo-R* variant, see :func:`colour.RGB_to_YCgCo_R` definition.
 
-    xp = array_namespace(a)
+    Returns
+    -------
+    :class:`int`
+        *YCgCo-R* colour encoding :math:`C_g` and :math:`C_o` offset.
 
-    a = as_int_array(xp.floor(a + 0.5))
+    References
+    ----------
+    :cite:`InternationalTelecommunicationUnion2024`
 
-    return a[..., 0], a[..., 1], a[..., 2]
-
-
-def _offset_YCgCo_R(bits: int, method: str) -> int:
-    """Return the *YCgCo-R* chroma offset for the given *R'G'B'* bit-depth."""
+    Examples
+    --------
+    >>> offset_YCgCo_R()
+    256
+    >>> offset_YCgCo_R(bits=8, method="YCgCo-Re")
+    512
+    """
 
     method = validate_method(method, YCGCO_R_METHODS)
 
@@ -224,18 +242,16 @@ def RGB_to_YCgCo_R(
     array([127, 513, 767])
     """
 
-    offset = _offset_YCgCo_R(bits, method)
+    offset = offset_YCgCo_R(bits, method)
 
-    R, G, B = _as_code_values(RGB)
+    R, G, B = tsplit(RGB, dtype=np.int64)
 
     C_o = R - B
     t = B + (C_o >> 1)
     C_g = G - t
     Y = t + (C_g >> 1)
 
-    xp = array_namespace(Y)
-
-    return xp.stack([Y, C_g + offset, C_o + offset], axis=-1)
+    return tstack([Y, C_g + offset, C_o + offset], dtype=np.int64)
 
 
 def YCgCo_R_to_RGB(
@@ -275,9 +291,9 @@ def YCgCo_R_to_RGB(
     array([255, 128,   0])
     """
 
-    offset = _offset_YCgCo_R(bits, method)
+    offset = offset_YCgCo_R(bits, method)
 
-    Y, C_g, C_o = _as_code_values(YCgCo)
+    Y, C_g, C_o = tsplit(YCgCo, dtype=np.int64)
 
     C_g = C_g - offset
     C_o = C_o - offset
@@ -291,4 +307,4 @@ def YCgCo_R_to_RGB(
     B = xp.clip(t - (C_o >> 1), 0, maximum)
     R = xp.clip(B + C_o, 0, maximum)
 
-    return xp.stack([R, G, B], axis=-1)
+    return tstack([R, G, B], dtype=np.int64)
