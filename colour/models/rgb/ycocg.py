@@ -2,13 +2,21 @@
 YCoCg Colour Encoding
 =====================
 
-Define the *YCoCg* colour encoding related transformations:
+Define the *YCoCg* and reversible *YCgCo-R* colour encodings related
+transformations:
 
 -   :func:`colour.RGB_to_YCoCg`
 -   :func:`colour.YCoCg_to_RGB`
+-   :attr:`colour.models.YCGCO_R_METHODS`
+-   :func:`colour.RGB_to_YCgCo_R`
+-   :func:`colour.YCgCo_R_to_RGB`
 
 References
 ----------
+-   :cite:`InternationalTelecommunicationUnion2024` : International
+    Telecommunication Union. (2024). Recommendation ITU-T H.273 (V4) -
+    Coding-independent code points for video signal type identification.
+    https://www.itu.int/rec/T-REC-H.273-202407-I/en
 -   :cite:`Malvar2003` : Malvar, H., & Sullivan, G. (2003). YCoCg-R: A Color
     Space with RGB Reversibility and Low Dynamic Range.
     https://www.microsoft.com/en-us/research/wp-content/uploads/2016/06/\
@@ -24,7 +32,15 @@ import numpy as np
 from colour.algebra import vecmul
 
 if typing.TYPE_CHECKING:
-    from colour.hints import ArrayLike, NDArrayFloat
+    from colour.hints import ArrayLike, Literal, NDArrayFloat, NDArrayInt, Tuple
+
+from colour.utilities import (
+    array_namespace,
+    as_float_array,
+    as_int_array,
+    validate_method,
+)
+from colour.utilities.documentation import DocstringTuple, is_documentation_building
 
 __author__ = "Colour Developers"
 __copyright__ = "Copyright 2013 Colour Developers"
@@ -38,6 +54,9 @@ __all__ = [
     "MATRIX_YCOCG_TO_RGB",
     "RGB_to_YCoCg",
     "YCoCg_to_RGB",
+    "YCGCO_R_METHODS",
+    "RGB_to_YCgCo_R",
+    "YCgCo_R_to_RGB",
 ]
 
 MATRIX_RGB_TO_YCOCG: NDArrayFloat = np.array(
@@ -117,3 +136,159 @@ def YCoCg_to_RGB(YCoCg: ArrayLike) -> NDArrayFloat:
     """
 
     return vecmul(MATRIX_YCOCG_TO_RGB, YCoCg)
+
+
+YCGCO_R_METHODS: tuple = ("YCgCo-R", "YCgCo-Re", "YCgCo-Ro")
+if is_documentation_building():  # pragma: no cover
+    YCGCO_R_METHODS = DocstringTuple(YCGCO_R_METHODS)
+    YCGCO_R_METHODS.__doc__ = """
+Supported reversible *YCgCo-R* colour encoding variants.
+
+References
+----------
+:cite:`InternationalTelecommunicationUnion2024`
+"""
+
+
+def _as_code_values(a: ArrayLike) -> Tuple[NDArrayInt, NDArrayInt, NDArrayInt]:
+    """Return the components of the given array as integer code values."""
+
+    a = as_float_array(a)
+
+    xp = array_namespace(a)
+
+    a = as_int_array(xp.floor(a + 0.5))
+
+    return a[..., 0], a[..., 1], a[..., 2]
+
+
+def _offset_YCgCo_R(bits: int, method: str) -> int:
+    """Return the *YCgCo-R* chroma offset for the given *R'G'B'* bit-depth."""
+
+    method = validate_method(method, YCGCO_R_METHODS)
+
+    return 1 << (bits + (1 if method == "ycgco-re" else 0))
+
+
+def RGB_to_YCgCo_R(
+    RGB: ArrayLike,
+    bits: int = 8,
+    method: Literal["YCgCo-R", "YCgCo-Re", "YCgCo-Ro"] | str = "YCgCo-R",
+) -> NDArrayInt:
+    """
+    Convert an array of *R'G'B'* integer code values to the corresponding
+    reversible *YCgCo-R* colour encoding integer code values array.
+
+    Parameters
+    ----------
+    RGB
+        Input *R'G'B'* integer code values array.
+    bits
+        *R'G'B'* integer code values bit-depth.
+    method
+        *YCgCo-R* variant, it defines the bit-depth of the output:
+
+        -   *YCgCo-R*: :math:`Y` uses ``bits`` bits while :math:`C_g` and
+            :math:`C_o` use ``bits + 1`` bits.
+        -   *YCgCo-Re*: All the components use ``bits + 2`` bits, i.e., an even
+            number of bits is added.
+        -   *YCgCo-Ro*: All the components use ``bits + 1`` bits, i.e., an odd
+            number of bits is added.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        *YCgCo-R* colour encoding integer code values array, ordered as
+        :math:`Y`, :math:`C_g` and :math:`C_o`.
+
+    Notes
+    -----
+    -   The conversion is lossless: :func:`colour.YCgCo_R_to_RGB` definition
+        returns the exact input *R'G'B'* integer code values.
+    -   The components are ordered as per
+        :cite:`InternationalTelecommunicationUnion2024`, unlike those of
+        :func:`colour.RGB_to_YCoCg` definition.
+    -   :math:`C_g` and :math:`C_o` are offset by half of their code value
+        range. *YCgCo-R* and *YCgCo-Ro* thus produce the same code values and
+        only differ by the bit-depth that :math:`Y` is stored with.
+
+    References
+    ----------
+    :cite:`InternationalTelecommunicationUnion2024`, :cite:`Malvar2003`
+
+    Examples
+    --------
+    >>> RGB_to_YCgCo_R(np.array([255, 128, 0]))
+    array([127, 257, 511])
+    >>> RGB_to_YCgCo_R(np.array([255, 128, 0]), method="YCgCo-Re")
+    array([127, 513, 767])
+    """
+
+    offset = _offset_YCgCo_R(bits, method)
+
+    R, G, B = _as_code_values(RGB)
+
+    C_o = R - B
+    t = B + (C_o >> 1)
+    C_g = G - t
+    Y = t + (C_g >> 1)
+
+    xp = array_namespace(Y)
+
+    return xp.stack([Y, C_g + offset, C_o + offset], axis=-1)
+
+
+def YCgCo_R_to_RGB(
+    YCgCo: ArrayLike,
+    bits: int = 8,
+    method: Literal["YCgCo-R", "YCgCo-Re", "YCgCo-Ro"] | str = "YCgCo-R",
+) -> NDArrayInt:
+    """
+    Convert an array of reversible *YCgCo-R* colour encoding integer code
+    values to the corresponding *R'G'B'* integer code values array.
+
+    Parameters
+    ----------
+    YCgCo
+        *YCgCo-R* colour encoding integer code values array, ordered as
+        :math:`Y`, :math:`C_g` and :math:`C_o`.
+    bits
+        *R'G'B'* integer code values bit-depth.
+    method
+        *YCgCo-R* variant, see :func:`colour.RGB_to_YCgCo_R` definition.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Output *R'G'B'* integer code values array, clipped to range
+        [0, 2**bits - 1].
+
+    References
+    ----------
+    :cite:`InternationalTelecommunicationUnion2024`, :cite:`Malvar2003`
+
+    Examples
+    --------
+    >>> YCgCo_R_to_RGB(np.array([127, 257, 511]))
+    array([255, 128,   0])
+    >>> YCgCo_R_to_RGB(np.array([127, 513, 767]), method="YCgCo-Re")
+    array([255, 128,   0])
+    """
+
+    offset = _offset_YCgCo_R(bits, method)
+
+    Y, C_g, C_o = _as_code_values(YCgCo)
+
+    C_g = C_g - offset
+    C_o = C_o - offset
+
+    xp = array_namespace(Y)
+
+    maximum = 2**bits - 1
+
+    t = Y - (C_g >> 1)
+    G = xp.clip(t + C_g, 0, maximum)
+    B = xp.clip(t - (C_o >> 1), 0, maximum)
+    R = xp.clip(B + C_o, 0, maximum)
+
+    return xp.stack([R, G, B], axis=-1)

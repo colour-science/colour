@@ -640,8 +640,17 @@ MATRIX_COEFFICIENTS_ITUTH273: Dict[int, NDArrayFloat] = {
     # TransferCharacteristics value 16 (PQ) See equations 75 to 77 for
     # TransferCharacteristics value 18 (HLG).
     #
-    15: np.array("Reserved"),
-    # 15-255:
+    15: np.array("IPT-C2"),
+    # Colour representation developed in SMPTE as IPT-PQ-C2.
+    #
+    16: np.array("YCgCo-Re"),
+    # Reversible YCgCo-R with 2 bits added to the source RGB bit-depth.
+    #
+    17: np.array("YCgCo-Ro"),
+    # Reversible YCgCo-R with 1 bit added to the source RGB bit-depth.
+    #
+    18: np.array("Reserved"),
+    # 18-255:
     # For future use by ITU-T | ISO/IEC.
     #
 }
@@ -659,8 +668,11 @@ Notes
 -   See :attr:`colour.WEIGHTS_YCBCR` attribute and the
     :func:`colour.matrix_YCbCr`, :func:`colour.offset_YCbCr`,
     :func:`colour.RGB_to_YCbCr`, :func:`colour.YCbCr_to_RGB`,
-    :func:`colour.RGB_to_YcCbcCrc`, :func:`colour.YcCbcCrc_to_RGB` definitions
+    :func:`colour.RGB_to_YcCbcCrc`, :func:`colour.YcCbcCrc_to_RGB`,
+    :func:`colour.RGB_to_YCgCo_R`, :func:`colour.YCgCo_R_to_RGB` definitions
     for an implementation.
+-   Values 15, 16 and 17 are specified by
+    :cite:`InternationalTelecommunicationUnion2024`.
 
 References
 ----------
@@ -700,6 +712,9 @@ class FFmpegConstantsMatrixCoefficients_ITUTH273(IntEnum):
     AVCOL_SPC_CHROMA_DERIVED_NCL = 12
     AVCOL_SPC_CHROMA_DERIVED_CL = 13
     AVCOL_SPC_ICTCP = 14
+    AVCOL_SPC_IPT_C2 = 15
+    AVCOL_SPC_YCGCO_RE = 16
+    AVCOL_SPC_YCGCO_RO = 17
     AVCOL_SPC_NB = auto()
 
     RGB = AVCOL_SPC_RGB
@@ -718,6 +733,9 @@ class FFmpegConstantsMatrixCoefficients_ITUTH273(IntEnum):
     CHROMA_DERIVED_NCL = AVCOL_SPC_CHROMA_DERIVED_NCL
     CHROMA_DERIVED_CL = AVCOL_SPC_CHROMA_DERIVED_CL
     ICTCP = AVCOL_SPC_ICTCP
+    IPT_C2 = AVCOL_SPC_IPT_C2
+    YCGCO_RE = AVCOL_SPC_YCGCO_RE
+    YCGCO_RO = AVCOL_SPC_YCGCO_RO
     NB = AVCOL_SPC_NB
 
 

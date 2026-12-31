@@ -27,3 +27,21 @@ message_box(
     f"values:\n\n\t{YCoCg}"
 )
 print(colour.YCoCg_to_RGB(YCoCg))
+
+print("\n")
+
+RGB = np.array([255, 128, 0])
+message_box(
+    f'Converting to the reversible "YCgCo-Re" colour encoding from given 8-bit '
+    f'"RGB" code values:\n\n\t{RGB}'
+)
+print(colour.RGB_to_YCgCo_R(RGB, bits=8, method="YCgCo-Re"))
+
+print("\n")
+
+YCgCo = np.array([127, 513, 767])
+message_box(
+    f'Converting to 8-bit "RGB" code values from given reversible "YCgCo-Re" '
+    f"colour encoding code values:\n\n\t{YCgCo}"
+)
+print(colour.YCgCo_R_to_RGB(YCgCo, bits=8, method="YCgCo-Re"))
