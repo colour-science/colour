@@ -424,6 +424,36 @@ print(colour.Oklab_to_XYZ(Lab))
 
 print("\n")
 
+message_box(
+    f'Converting to "Okhsl" colourspace from given "Oklab" colourspace:\n\n\t{Lab}'
+)
+print(colour.Oklab_to_Okhsl(Lab))
+
+print("\n")
+
+HSL = np.array([0.06146012, 0.83084546, 0.43980783])
+message_box(
+    f'Converting to "Oklab" colourspace from given "Okhsl" colourspace:\n\n\t{HSL}'
+)
+print(colour.Okhsl_to_Oklab(HSL))
+
+print("\n")
+
+message_box(
+    f'Converting to "Okhsv" colourspace from given "Oklab" colourspace:\n\n\t{Lab}'
+)
+print(colour.Oklab_to_Okhsv(Lab))
+
+print("\n")
+
+HSV = np.array([0.06146012, 0.84950111, 0.71686519])
+message_box(
+    f'Converting to "Oklab" colourspace from given "Okhsv" colourspace:\n\n\t{HSV}'
+)
+print(colour.Okhsv_to_Oklab(HSV))
+
+print("\n")
+
 XYZ = np.array([0.20654008, 0.12197225, 0.05136952])
 message_box(
     'Converting to the "ProLab" colourspace from given "CIE XYZ" '

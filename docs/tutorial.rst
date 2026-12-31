@@ -1200,6 +1200,8 @@ computations are available, expanding to even more computations:
      'IgPgTg',
      'Jzazbz',
      'OSA UCS',
+     'Okhsl',
+     'Okhsv',
      'Oklab',
      'RGB',
      'YCbCr',

@@ -1030,6 +1030,29 @@ Hunter Rd,a,b Colour Scale
 
     [12.197225    57.12537874  17.46241341]
 
+Okhsl and Okhsv Colourspaces
+****************************
+
+.. code-block:: python
+
+    import colour
+
+    colour.Oklab_to_Okhsl([0.51634019, 0.15469500, 0.06289579])
+
+.. code-block:: text
+
+    [0.06146012  0.83084546  0.43980783]
+
+.. code-block:: python
+
+    import colour
+
+    colour.Oklab_to_Okhsv([0.51634019, 0.15469500, 0.06289579])
+
+.. code-block:: text
+
+    [0.06146012  0.84950111  0.71686519]
+
 Oklab Colourspace
 *****************
 

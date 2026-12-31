@@ -289,6 +289,21 @@ hdr-IPT Colourspace
     Izazbz_to_XYZ
     XYZ_to_Izazbz
 
+Okhsl and Okhsv Colourspaces
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``colour``
+
+.. currentmodule:: colour
+
+.. autosummary::
+    :toctree: generated/
+
+    Okhsl_to_Oklab
+    Okhsv_to_Oklab
+    Oklab_to_Okhsl
+    Oklab_to_Okhsv
+
 Oklab Colourspace
 ~~~~~~~~~~~~~~~~~
 
