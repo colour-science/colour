@@ -1,4 +1,10 @@
-"""Select the execution path for a pair of Lab arrays and a delta E formula."""
+"""
+Dispatch delta E formulas and attach their partial derivatives.
+
+The formula supplies values in the requested evaluation mode and defines
+the local partials. This module handles batching, precision and the JAX
+and PyTorch differentiation protocols.
+"""
 
 # Copyright 2013 Colour Developers
 # SPDX-License-Identifier: BSD-3-Clause
@@ -51,7 +57,6 @@ __all__ = [
     "DistanceValues",
     "IntermediateValues",
     "Values",
-    "Formula",
     "all_eager",
     "can_inspect_batch",
     "constant",
@@ -60,6 +65,7 @@ __all__ = [
     "ordered",
     "sparse_eager",
     "with_partials",
+    "working_precision",
 ]
 
 
@@ -86,7 +92,7 @@ type IntermediateValues = tuple[
 type Values = DistanceValues | IntermediateValues
 
 
-class Formula(Protocol):
+class _Formula(Protocol):
     """Describe a Lab formula evaluated by the backend dispatcher."""
 
     def __call__(
@@ -169,7 +175,7 @@ def sparse_eager(xp: ProtocolArrayNamespace, mask: NDArrayBoolean) -> bool:
 
 
 def _forward(
-    formula: Formula,
+    formula: _Formula,
     xp: ProtocolArrayNamespace,
     a: NDArrayFloat,
     b: NDArrayFloat,
@@ -187,7 +193,7 @@ _CPU_BLOCK_SIZE = 65536
 
 
 def _cpu_forward_blocks(
-    formula: Formula,
+    formula: _Formula,
     xp: ProtocolArrayNamespace,
     a: NDArrayFloat,
     b: NDArrayFloat,
@@ -227,7 +233,7 @@ def _cpu_forward_blocks(
 
 
 @cache
-def _jax_metric(formula: Formula, parameters: tuple, mode: EvaluationMode) -> Callable:
+def _jax_metric(formula: _Formula, parameters: tuple, mode: EvaluationMode) -> Callable:
     jax = importlib.import_module("jax")
     xp = cast("ProtocolArrayNamespace", importlib.import_module("jax.numpy"))
 
@@ -268,7 +274,7 @@ def _jax_metric(formula: Formula, parameters: tuple, mode: EvaluationMode) -> Ca
 
 
 def evaluate(
-    formula: Formula,
+    formula: _Formula,
     first: ArrayLike,
     second: ArrayLike,
     *parameters: Any,
@@ -357,6 +363,16 @@ def evaluate(
         forward = partial(_cpu_forward_blocks, block_size=workers * _CPU_BLOCK_SIZE)
     values = forward(formula, xp, first, second, weights, mode=mode)
     return cast("Values", tuple(as_float(v) if v.ndim == 0 else v for v in values))
+
+
+def working_precision(xp: ProtocolArrayNamespace, value: NDArrayFloat) -> NDArrayFloat:
+    """Widen first-order intermediates when the backend supports float64."""
+    if value.dtype == xp.float32 and (
+        (is_torch_namespace(xp) and getattr(value.device, "type", None) != "mps")
+        or (is_jax_namespace(xp) and sys.modules["jax"].config.jax_enable_x64)
+    ):
+        return xp_astype(value, xp.float64, xp=xp)
+    return value
 
 
 def ordered[T](xp: ProtocolArrayNamespace, values: T) -> T:
@@ -529,7 +545,28 @@ def with_partials(
     *,
     undefined: bool = False,
 ) -> NDArrayFloat:
-    """Supply local Cartesian partials of a value to the active AD backend."""
+    """
+    Attach local partial derivatives to the given value.
+
+    Parameters
+    ----------
+    xp
+        Array namespace.
+    value
+        Result in the broadcast shape of the operands.
+    operands, partials
+        Input arrays and their corresponding partial derivatives in the
+        same order. Each partial has units of the result per unit of its
+        operand and broadcasts with that operand to the result shape.
+    undefined
+        Whether a zero tangent or cotangent should suppress an undefined
+        partial before summation.
+
+    Returns
+    -------
+    :class:`numpy.ndarray`
+        Unchanged value with its derivatives supplied by the formula.
+    """
     if is_jax_namespace(xp):
         jax = importlib.import_module("jax")
         return _jax_partials(undefined)(
