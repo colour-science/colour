@@ -196,6 +196,7 @@ COLOURSPACE_MODELS_AXIS_ORDER: CanonicalMapping = CanonicalMapping(
         "Okhsv": (0, 1, 2),
         "Oklab": (1, 2, 0),
         "RGB": (0, 1, 2),
+        "XYB": (0, 2, 1),
         "YCbCr": (1, 2, 0),
         "YCoCg": (1, 2, 0),
         "Yrg": (1, 2, 0),

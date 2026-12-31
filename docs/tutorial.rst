@@ -1204,6 +1204,7 @@ computations are available, expanding to even more computations:
      'Okhsv',
      'Oklab',
      'RGB',
+     'XYB',
      'YCbCr',
      'YCoCg',
      'Yrg',
