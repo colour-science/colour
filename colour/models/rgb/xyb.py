@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import numpy as np
 
-from colour.algebra import spow
 from colour.hints import (  # noqa: TC001
     Domain1,
     NDArrayFloat,
@@ -33,6 +32,8 @@ from colour.hints import (  # noqa: TC001
 )
 from colour.models.common import Iab_to_XYZ, XYZ_to_Iab
 from colour.models.rgb.datasets import RGB_COLOURSPACE_sRGB
+from colour.models.rgb.derivation import normalised_primary_matrix
+from colour.utilities import array_namespace
 
 __author__ = "Colour Developers"
 __copyright__ = "Copyright 2013 Colour Developers"
@@ -68,9 +69,23 @@ Linear *sRGB* colourspace to *XYB* colourspace cone responses matrix, i.e., the
 """
 
 MATRIX_XYZ_TO_LMS_XYB: NDArrayFloat = np.matmul(
-    MATRIX_RGB_TO_LMS_XYB, RGB_COLOURSPACE_sRGB.matrix_XYZ_to_RGB
+    MATRIX_RGB_TO_LMS_XYB,
+    np.linalg.inv(
+        normalised_primary_matrix(
+            RGB_COLOURSPACE_sRGB.primaries, RGB_COLOURSPACE_sRGB.whitepoint
+        )
+    ),
 )
-"""*CIE XYZ* tristimulus values to *XYB* colourspace cone responses matrix."""
+"""
+*CIE XYZ* tristimulus values to *XYB* colourspace cone responses matrix.
+
+Notes
+-----
+-   The matrix is computed from the *sRGB* colourspace primaries and whitepoint
+    because the rounded matrices of *IEC 61966-2-1:1999* tint the achromatic
+    colours, i.e., :math:`X` is not exactly 0 and :math:`B` is not equal to
+    :math:`Y`.
+"""
 
 MATRIX_LMS_TO_XYZ_XYB: NDArrayFloat = np.linalg.inv(MATRIX_XYZ_TO_LMS_XYB)
 """*XYB* colourspace cone responses to *CIE XYZ* tristimulus values matrix."""
@@ -94,6 +109,19 @@ MATRIX_XYB_TO_LMS_P: NDArrayFloat = np.array(
 """*XYB* colourspace to non-linear cone responses matrix."""
 
 _BIAS_CUBE_ROOT: float = BIAS_OPSIN_ABSORBANCE_XYB ** (1 / 3)
+
+
+def _lms_to_lms_p(LMS: NDArrayFloat) -> NDArrayFloat:
+    """
+    Apply the *JPEG XL* biased cube root to the specified cone responses, the
+    real cube root is used irrespective of the signed power setting.
+    """
+
+    xp = array_namespace(LMS)
+
+    LMS_b = LMS + BIAS_OPSIN_ABSORBANCE_XYB
+
+    return xp.sign(LMS_b) * xp.abs(LMS_b) ** (1 / 3) - _BIAS_CUBE_ROOT
 
 
 def XYZ_to_XYB(XYZ: Domain1) -> Range1:
@@ -127,10 +155,10 @@ def XYZ_to_XYB(XYZ: Domain1) -> Range1:
     -   Input *CIE XYZ* tristimulus values must be adapted to
         *CIE Standard Illuminant D Series* *D65*.
     -   The *JPEG XL* variant is implemented, it differs from that of
-        *Butteraugli*. *JPEG XL* codes the :math:`B` component relatively to
-        :math:`Y` as part of the chroma from luma prediction, i.e.,
-        :math:`B - Y` is 0 for achromatic colours. The prediction is not part
-        of the colourspace and is thus not applied here.
+        *Butteraugli*. The :math:`B` component is returned as is, i.e., it is
+        equal to :math:`Y` for achromatic colours. *JPEG XL* stores
+        :math:`B - Y` instead, which is a codestream encoding step and is thus
+        not applied here.
 
     References
     ----------
@@ -140,12 +168,12 @@ def XYZ_to_XYB(XYZ: Domain1) -> Range1:
     --------
     >>> XYZ = np.array([0.20654008, 0.12197225, 0.05136952])
     >>> XYZ_to_XYB(XYZ)  # doctest: +ELLIPSIS
-    array([0.0177613..., 0.3725518..., 0.3678694...])
+    array([0.0177670..., 0.3725298..., 0.3678646...])
     """
 
     return XYZ_to_Iab(
         XYZ,
-        lambda LMS: spow(LMS + BIAS_OPSIN_ABSORBANCE_XYB, 1 / 3) - _BIAS_CUBE_ROOT,
+        _lms_to_lms_p,
         MATRIX_XYZ_TO_LMS_XYB,
         MATRIX_LMS_P_TO_XYB,
     )
@@ -185,14 +213,14 @@ def XYB_to_XYZ(XYB: Domain1) -> Range1:
 
     Examples
     --------
-    >>> XYB = np.array([0.01776132, 0.37255189, 0.36786943])
+    >>> XYB = np.array([0.01776702, 0.37252982, 0.36786461])
     >>> XYB_to_XYZ(XYB)  # doctest: +ELLIPSIS
     array([0.2065400..., 0.1219722..., 0.0513695...])
     """
 
     return Iab_to_XYZ(
         XYB,
-        lambda LMS_p: spow(LMS_p + _BIAS_CUBE_ROOT, 3) - BIAS_OPSIN_ABSORBANCE_XYB,
+        lambda LMS_p: (LMS_p + _BIAS_CUBE_ROOT) ** 3 - BIAS_OPSIN_ABSORBANCE_XYB,
         MATRIX_XYB_TO_LMS_P,
         MATRIX_LMS_TO_XYZ_XYB,
     )
