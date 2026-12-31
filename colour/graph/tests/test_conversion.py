@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import typing
 
@@ -14,7 +15,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 if typing.TYPE_CHECKING:
-    from colour.hints import Callable
+    from colour.hints import Callable, ModuleType
 
 from colour.characterisation import SDS_COLOURCHECKERS  # noqa: E402
 from colour.colorimetry import CCS_ILLUMINANTS, SDS_ILLUMINANTS  # noqa: E402
@@ -27,8 +28,11 @@ from colour.models import (  # noqa: E402
     XYZ_to_Lab,
 )
 from colour.utilities import (  # noqa: E402
+    array_namespace,
     get_domain_range_scale_metadata,
     is_networkx_installed,
+    is_same_array_namespace,
+    xp_as_float_array,
     xp_assert_close,
 )
 
@@ -176,15 +180,16 @@ class TestConvert:
                 illuminant=tuple(illuminant),
             )
 
-    def test_convert_reference_scale(self) -> None:
+    def test_convert_reference_scale(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.graph.conversion.convert` definition behaviour with
         `from_reference_scale` and `to_reference_scale` parameters.
         """
 
-        XYZ = np.array([0.20654008, 0.12197225, 0.05136952])
+        XYZ = xp_as_float_array([0.20654008, 0.12197225, 0.05136952], xp=xp)
 
         Lab_auto = convert(XYZ, "CIE XYZ", "CIE Lab", to_reference_scale=True)
+        xp_assert_close(Lab_auto, XYZ_to_Lab(XYZ))
 
         Lab_manual = convert(XYZ, "CIE XYZ", "CIE Lab")
         metadata = get_domain_range_scale_metadata(XYZ_to_Lab)
@@ -233,8 +238,6 @@ class TestConvert:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
-        XYZ = np.array([0.20654008, 0.12197225, 0.05136952])
-
         # Test CIE Lab and CIE LCHab consistency
         Lab = convert(XYZ, "CIE XYZ", "CIE Lab", to_reference_scale=True)
         LCHab = convert(XYZ, "CIE XYZ", "CIE LCHab", to_reference_scale=True)
@@ -247,7 +250,7 @@ class TestConvert:
         )
 
         # C should equal sqrt(a^2 + b^2)
-        expected_C = np.sqrt(Lab[1] ** 2 + Lab[2] ** 2)
+        expected_C = xp.sqrt(Lab[1] ** 2 + Lab[2] ** 2)
         xp_assert_close(
             LCHab[1],
             expected_C,
@@ -255,13 +258,20 @@ class TestConvert:
         )
 
         # Test CIE Lab <-> CIE LCHab roundtrip conversion
-        Lab_roundtrip = convert(
-            LCHab,
-            "CIE LCHab",
-            "CIE Lab",
-            from_reference_scale=True,
-            to_reference_scale=True,
-        )
+        # Per-channel factors must follow the input even on a non-default device.
+        with xp.device("cpu") if xp.__name__ == "torch" else contextlib.nullcontext():
+            Lab_roundtrip = convert(
+                LCHab,
+                "CIE LCHab",
+                "CIE Lab",
+                from_reference_scale=True,
+                to_reference_scale=True,
+            )
+        for result in (Lab_auto, XYZ_auto, LCHab, Lab_roundtrip):
+            assert is_same_array_namespace(array_namespace(result), xp)
+            assert result.device == XYZ.device
+            assert result.dtype == XYZ.dtype
+
         xp_assert_close(
             Lab_roundtrip,
             Lab,
@@ -293,7 +303,7 @@ class TestConvert:
         )
 
         # C should equal sqrt(u^2 + v^2)
-        expected_C = np.sqrt(Luv[1] ** 2 + Luv[2] ** 2)
+        expected_C = xp.sqrt(Luv[1] ** 2 + Luv[2] ** 2)
         xp_assert_close(
             LCHuv[1],
             expected_C,
@@ -326,6 +336,22 @@ class TestConvert:
             LCHuv,
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
+
+    def test_convert_reference_scale_autodiff(self, autodiff: Callable) -> None:
+        """Check gradients and device placement for both reference scale flags."""
+
+        XYZ = [0.20654008, 0.12197225, 0.05136952]
+        Lab, _, _ = autodiff(
+            lambda a: convert(a, "CIE XYZ", "CIE Lab", to_reference_scale=True),
+            XYZ,
+        )
+        xp_assert_close(Lab, [41.52787529, 52.63858304, 26.92317922])
+
+        XYZ_roundtrip, _, _ = autodiff(
+            lambda a: convert(a, "CIE Lab", "CIE XYZ", from_reference_scale=True),
+            Lab,
+        )
+        xp_assert_close(XYZ_roundtrip, XYZ)
 
     @pytest.mark.skipif(not is_networkx_installed(), reason="Requires NetworkX.")
     def test_float32_convert(self, float64_bindings: Callable) -> None:
