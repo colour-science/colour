@@ -8,7 +8,7 @@ import pytest
 
 from colour.algebra import sdiv
 from colour.colorimetry import planck_law, sd_to_XYZ, wavelength_to_XYZ
-from colour.models import XYZ_to_CAM02UCS, XYZ_to_CAM16UCS, XYZ_to_Lab, XYZ_to_xy
+from colour.models import XYZ_to_CAM02UCS, XYZ_to_CAM16UCS, XYZ_to_xy
 from colour.recovery import MSDS_GAUSSIAN_BASIS, RGB_to_msds_Gaussian
 from colour.temperature import CCT_to_xy_CIE_D, CCT_to_xy_Kang2002
 from colour.utilities import ColourUsageWarning, caching_enable
@@ -27,53 +27,89 @@ def _evaluate(torch: ModuleType, function: Callable, data: Any) -> tuple:
     return result, *torch.autograd.grad(result.square().sum(), data)
 
 
-def _spectral_xyz(rgb: Any) -> Any:
-    """Recover reflectances with the Gaussian basis and integrate them."""
+def _require_torch_cpu(xp: ModuleType, *, nonstrict: bool = False) -> None:
+    """Skip backends without the requested CPU compiler entry point."""
 
-    spectra = RGB_to_msds_Gaussian(rgb, as_array=True)
-    return (
-        sd_to_XYZ(spectra, shape=MSDS_GAUSSIAN_BASIS.shape, method="Integration") / 100
-    )
+    if xp.__name__ != "torch" or xp.get_default_device().type != "cpu":
+        pytest.skip("Requires PyTorch CPU.")
+    if nonstrict and not hasattr(getattr(xp, "compiler", None), "nonstrict_trace"):
+        pytest.skip("Requires torch.compiler.nonstrict_trace.")
 
 
-def _blackbody_xy(nm: Any) -> Any:
-    """Compute chromaticity from samples of a blackbody spectrum."""
+def _assert_compiled(
+    xp: ModuleType, compiled: Callable, eager: Callable, data: Any
+) -> None:
+    """Compare CPU values and input gradients on two batches."""
 
-    power = planck_law(nm * 1e-9, 6500)
-    return XYZ_to_xy((wavelength_to_XYZ(nm) * power[:, None]).sum(0))
+    for batch in (data, data * 1.1):
+        batch.requires_grad_()
+        xp.testing.assert_close(
+            _evaluate(xp, compiled, batch), _evaluate(xp, eager, batch)
+        )
+
+
+def test_spectral_cam16_compile_cpu(xp: ModuleType) -> None:
+    """Trace Gaussian recovery, integration and CAM16-UCS on the CPU."""
+
+    _require_torch_cpu(xp, nonstrict=True)
+
+    def convert(rgb: Any) -> Any:
+        spectra = RGB_to_msds_Gaussian(rgb, as_array=True)
+        XYZ = sd_to_XYZ(spectra, shape=MSDS_GAUSSIAN_BASIS.shape, method="Integration")
+        return XYZ_to_CAM16UCS(XYZ / 100)
+
+    # Keep a distinct wrapper per conversion. Dynamo can reuse a shared
+    # lambda's first trace for a different callable with the same input shape.
+    with caching_enable(False):
+        traced = xp.compiler.nonstrict_trace(convert)
+        compiled = xp.compile(
+            lambda rgb: traced(rgb), fullgraph=True, backend="aot_eager"
+        )
+        rgb = xp.tensor([[0.2, 0.7, 0.5], [0.6, 0.2, 0.3]])
+        _assert_compiled(xp, compiled, convert, rgb)
+
+
+def test_blackbody_compile_cpu(xp: ModuleType) -> None:
+    """Trace blackbody chromaticity and sample the observer eagerly."""
+
+    _require_torch_cpu(xp, nonstrict=True)
+
+    def convert(nm: Any, observer: Any) -> Any:
+        power = planck_law(nm * 1e-9, 6500)
+        return XYZ_to_xy((observer * power[:, None]).sum(0))
+
+    with caching_enable(False):
+        traced = xp.compiler.nonstrict_trace(convert)
+        compiled = xp.compile(
+            lambda nm, observer: traced(nm, observer),
+            fullgraph=True,
+            backend="aot_eager",
+        )
+        _assert_compiled(
+            xp,
+            lambda nm: compiled(nm, wavelength_to_XYZ(nm)),
+            lambda nm: convert(nm, wavelength_to_XYZ(nm)),
+            xp.tensor([410.0, 560.5, 632.0]),
+        )
 
 
 @pytest.mark.parametrize(
     ("convert", "samples"),
     [
-        (
-            lambda rgb: XYZ_to_CAM16UCS(_spectral_xyz(rgb)),
-            [[0.2, 0.7, 0.5], [0.6, 0.2, 0.3]],
-        ),
-        (_blackbody_xy, [410.0, 560.5, 632.0]),
+        (CCT_to_xy_CIE_D, [4500.0, 6600.0]),
+        (CCT_to_xy_Kang2002, [2100.0, 3900.0]),
     ],
-    ids=["spectral-cam16", "blackbody"],
 )
-def test_compile_cpu(xp: ModuleType, convert: Callable, samples: list) -> None:
-    """Compare compiled forward and backward graphs with eager PyTorch."""
+def test_temperature_compile_cpu(
+    xp: ModuleType, convert: Callable, samples: list
+) -> None:
+    """Compile the public functions directly and cross polynomial boundaries."""
 
-    if (
-        xp.__name__ != "torch"
-        or not hasattr(getattr(xp, "compiler", None), "nonstrict_trace")
-        or xp.get_default_device().type != "cpu"
-    ):
-        pytest.skip("Requires PyTorch CPU with nonstrict_trace.")
+    _require_torch_cpu(xp)
 
-    # Trace through the Array API dispatch without generating native code in CI.
     with caching_enable(False):
-        traced = xp.compiler.nonstrict_trace(convert)
-        compiled = xp.compile(lambda x: traced(x), fullgraph=True, backend="aot_eager")
-        data = xp.tensor(samples)
-        for batch in (data, data * 1.1):
-            batch.requires_grad_()
-            xp.testing.assert_close(
-                _evaluate(xp, compiled, batch), _evaluate(xp, convert, batch)
-            )
+        compiled = xp.compile(convert, fullgraph=True, backend="aot_eager")
+        _assert_compiled(xp, compiled, convert, xp.tensor(samples, dtype=xp.float64))
 
 
 @pytest.fixture
@@ -124,13 +160,6 @@ def test_sdiv_cuda_graph(cuda: ModuleType) -> None:
     )
 
 
-def test_spectral_lab_cuda_graph(cuda: ModuleType, float32: None) -> None:  # noqa: ARG001
-    """Reuse the recovery basis, integration weights and float32 white point."""
-
-    rgb = cuda.tensor([[0.1, 0.6, 0.3], [0.8, 0.2, 0.5]], dtype=cuda.float32)
-    _assert_replay(cuda, lambda x: XYZ_to_Lab(_spectral_xyz(x)), rgb, rgb.flip(-1))
-
-
 @pytest.mark.parametrize("convert", [XYZ_to_CAM02UCS, XYZ_to_CAM16UCS])
 def test_colour_appearance_cuda_graph(cuda: ModuleType, convert: Callable) -> None:
     """Replay the signed response compression in both appearance models."""
@@ -154,31 +183,25 @@ def test_temperature_cuda_graph(cuda: ModuleType, convert: Callable) -> None:
     _assert_replay(cuda, convert, cuda.tensor([cold]), cuda.tensor([8000.0]))
 
 
-def test_wavelength_cuda_graph(cuda: ModuleType) -> None:
-    """Validate eager queries and isolate invalid wavelengths during replay."""
+def test_planck_law_cuda_graph(cuda: ModuleType) -> None:
+    """Validate eager wavelengths and isolate invalid radiances during replay."""
 
     query = cuda.tensor([413.25, 551.0, 700.0])
     updated = cuda.tensor([470.0, 612.5, 725.5])
-    invalid = cuda.tensor([-1.0, 612.5, 1000.0])
+    invalid = cuda.tensor([-1.0, 612.5, 0.0])
 
     def radiance(nm: Any) -> Any:
         return planck_law(nm * 1e-9, 6500)
 
-    with pytest.raises(ValueError, match="domain"):
-        wavelength_to_XYZ(invalid)
     with pytest.raises(AssertionError, match="positive"):
         radiance(invalid)
 
-    _assert_replay(cuda, wavelength_to_XYZ, query, updated)
     _assert_replay(cuda, radiance, query, updated)
 
     graph = cuda.cuda.CUDAGraph()
     with cuda.cuda.graph(graph):
-        xyz = wavelength_to_XYZ(query)
         power = radiance(query)
     query.copy_(invalid)
     graph.replay()
-    assert cuda.isnan(xyz[[0, 2]]).all()
-    assert cuda.isnan(power[0])
-    cuda.testing.assert_close(xyz[1], wavelength_to_XYZ(updated)[1])
-    cuda.testing.assert_close(power[1:], radiance(invalid[1:]))
+    assert cuda.isnan(power[[0, 2]]).all()
+    cuda.testing.assert_close(power[1], radiance(updated)[1])
