@@ -105,6 +105,12 @@ from .jzazbz import (
 # isort: split
 
 from .hdr_ipt import HDR_IPT_METHODS, XYZ_to_hdr_IPT, hdr_IPT_to_XYZ
+from .okhsl import (
+    Okhsl_to_Oklab,
+    Okhsv_to_Oklab,
+    Oklab_to_Okhsl,
+    Oklab_to_Okhsv,
+)
 from .oklab import Oklab_to_XYZ, XYZ_to_Oklab
 from .osa_ucs import OSA_UCS_to_XYZ, XYZ_to_OSA_UCS
 from .prolab import ProLab_to_XYZ, XYZ_to_ProLab
@@ -538,6 +544,12 @@ __all__ += [
     "HDR_IPT_METHODS",
     "XYZ_to_hdr_IPT",
     "hdr_IPT_to_XYZ",
+]
+__all__ += [
+    "Okhsl_to_Oklab",
+    "Okhsv_to_Oklab",
+    "Oklab_to_Okhsl",
+    "Oklab_to_Okhsv",
 ]
 __all__ += [
     "Oklab_to_XYZ",
