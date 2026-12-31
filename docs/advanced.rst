@@ -177,6 +177,14 @@ changing the first ``a*`` crosses a hue boundary, while changing its ``b*``
 locally keeps the hues opposite and gives a finite derivative. See
 :func:`colour.difference.delta_E_CIE2000` for numerical examples.
 
+For a *CIEDE2000* loss, the gradient depends on which colour is held
+fixed. With a neutral target and a chromatic prediction, all three
+derivatives with respect to the prediction are finite. With a chromatic
+target and an exactly neutral prediction (``a* = b* = 0``), the ``L*``
+derivative remains finite, but *Colour* returns ``NaN`` for the undefined
+``a*`` and ``b*`` derivatives. Squaring the distance does not generally
+remove this singularity.
+
 The forward calculation uses the configured floating-point precision.
 Near opposite hues, *CIEDE2000* uses the orientation of the chromatic
 vectors to distinguish the sides of the discontinuity when the computed
