@@ -521,7 +521,7 @@ print(colour.XYZ_to_XYB(XYZ))
 
 print("\n")
 
-XYB = np.array([0.01776132, 0.37255189, 0.36786943])
+XYB = np.array([0.01776702, 0.37252982, 0.36786461])
 message_box(
     f'Converting to "CIE XYZ" tristimulus values from "XYB" colourspace:\n\n\t{XYB}'
 )

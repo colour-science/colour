@@ -11,6 +11,7 @@ from itertools import product
 
 import numpy as np
 
+from colour.algebra import spow_enable
 from colour.constants import TOLERANCE_ABSOLUTE_TESTS
 from colour.models.rgb import XYB_to_XYZ, XYZ_to_XYB
 from colour.utilities import (
@@ -46,21 +47,56 @@ class TestXYZ_to_XYB:
 
         xp_assert_close(
             XYZ_to_XYB(xp_as_array([0.20654008, 0.12197225, 0.05136952], xp=xp)),
-            [0.01776132, 0.37255189, 0.36786943],
+            [0.01776702, 0.37252982, 0.36786461],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
         xp_assert_close(
             XYZ_to_XYB(xp_as_array([0.14222010, 0.23042768, 0.10495772], xp=xp)),
-            [-0.00782577, 0.44772081, 0.33432830],
+            [-0.00782536, 0.44771983, 0.33432432],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
         xp_assert_close(
+            # *CIE Standard Illuminant D Series* *D65*.
             XYZ_to_XYB(xp_as_array([0.95045593, 1.00000000, 1.08905775], xp=xp)),
-            [-0.00000298, 0.84531834, 0.84531629],
+            [0.00000000, 0.84530856, 0.84530856],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
+
+        # *sRGB* red, green and blue primaries.
+        xp_assert_close(
+            XYZ_to_XYB(
+                xp_as_array(
+                    [
+                        [0.41239080, 0.21263901, 0.01933082],
+                        [0.35758434, 0.71516868, 0.11919478],
+                        [0.18048079, 0.07219232, 0.95053215],
+                    ],
+                    xp=xp,
+                )
+            ),
+            [
+                [0.02810008, 0.48818820, 0.47165898],
+                [-0.01538612, 0.71478137, 0.43707676],
+                [0.00000000, 0.27812820, 0.66613986],
+            ],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
+    def test_spow_XYZ_to_XYB(self) -> None:
+        """
+        Test :func:`colour.models.rgb.xyb.XYZ_to_XYB` definition independence
+        from the signed power setting.
+        """
+
+        XYZ = np.array([-0.20654008, -0.12197225, -0.05136952])
+        XYB = XYZ_to_XYB(XYZ)
+        assert np.all(np.isfinite(XYB))
+
+        with spow_enable(False):
+            xp_assert_close(XYZ_to_XYB(XYZ), XYB, atol=TOLERANCE_ABSOLUTE_TESTS)
+            xp_assert_close(XYB_to_XYZ(XYB), XYZ, atol=TOLERANCE_ABSOLUTE_TESTS)
 
     def test_n_dimensional_XYZ_to_XYB(self, xp: ModuleType) -> None:
         """
@@ -119,20 +155,20 @@ class TestXYB_to_XYZ:
         """Test :func:`colour.models.rgb.xyb.XYB_to_XYZ` definition."""
 
         xp_assert_close(
-            XYB_to_XYZ(xp_as_array([0.01776132, 0.37255189, 0.36786943], xp=xp)),
-            [0.20654009, 0.12197225, 0.05136951],
+            XYB_to_XYZ(xp_as_array([0.01776702, 0.37252982, 0.36786461], xp=xp)),
+            [0.20654006, 0.12197225, 0.05136954],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
         xp_assert_close(
-            XYB_to_XYZ(xp_as_array([-0.00782577, 0.44772081, 0.33432830], xp=xp)),
-            [0.14222010, 0.23042768, 0.10495771],
+            XYB_to_XYZ(xp_as_array([-0.00782536, 0.44771983, 0.33432432], xp=xp)),
+            [0.14222008, 0.23042769, 0.10495775],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
         xp_assert_close(
-            XYB_to_XYZ(xp_as_array([-0.00000298, 0.84531834, 0.84531629], xp=xp)),
-            [0.95045589, 1.00000000, 1.08905783],
+            XYB_to_XYZ(xp_as_array([0.00000000, 0.84530856, 0.84530856], xp=xp)),
+            [0.95045592, 0.99999999, 1.08905774],
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
@@ -142,7 +178,7 @@ class TestXYB_to_XYZ:
         n-dimensional support.
         """
 
-        XYB = xp_as_array([0.01776132, 0.37255189, 0.36786943], xp=xp)
+        XYB = xp_as_array([0.01776702, 0.37252982, 0.36786461], xp=xp)
         XYZ = as_ndarray(XYB_to_XYZ(XYB))
 
         XYB = xp.tile(XYB, (6, 1))
@@ -159,7 +195,7 @@ class TestXYB_to_XYZ:
         range scale support.
         """
 
-        XYB = xp_as_array([0.01776132, 0.37255189, 0.36786943], xp=xp)
+        XYB = xp_as_array([0.01776702, 0.37252982, 0.36786461], xp=xp)
         XYZ = as_ndarray(XYB_to_XYZ(XYB))
 
         d_r = (("reference", 1), ("1", 1), ("100", 100))
