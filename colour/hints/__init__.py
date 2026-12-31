@@ -425,6 +425,7 @@ LiteralColourspaceModel = Literal[
     "OSA UCS",
     "Oklab",
     "RGB",
+    "XYB",
     "YCbCr",
     "YCoCg",
     "Yrg",

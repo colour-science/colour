@@ -1202,6 +1202,7 @@ computations are available, expanding to even more computations:
      'OSA UCS',
      'Oklab',
      'RGB',
+     'XYB',
      'YCbCr',
      'YCoCg',
      'Yrg',

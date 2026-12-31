@@ -1083,6 +1083,19 @@ Ragoo and Farup (2021) Optimised IPT Colourspace
 
     [0.42248243  0.2910514   0.20410663]
 
+XYB Colourspace
+***************
+
+.. code-block:: python
+
+    import colour
+
+    colour.XYZ_to_XYB([0.20654008, 0.12197225, 0.05136952])
+
+.. code-block:: text
+
+    [0.01776132  0.37255189  0.36786943]
+
 Yrg Colourspace - Kirk (2019)
 *****************************
 

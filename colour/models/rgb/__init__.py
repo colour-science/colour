@@ -302,6 +302,7 @@ from .itut_h_273 import (
     describe_video_signal_matrix_coefficients,
     describe_video_signal_transfer_characteristics,
 )
+from .xyb import XYB_to_XYZ, XYZ_to_XYB
 
 __all__ = [
     "RGB_luminance",
@@ -608,6 +609,10 @@ __all__ += [
     "ICtCp_to_XYZ",
     "RGB_to_ICtCp",
     "XYZ_to_ICtCp",
+]
+__all__ += [
+    "XYB_to_XYZ",
+    "XYZ_to_XYB",
 ]
 __all__ += [
     "COLOUR_PRIMARIES_ITUTH273",

@@ -912,6 +912,19 @@ Y'CbCr Colour Encoding
     full_to_legal
     legal_to_full
 
+XYB Colourspace
+^^^^^^^^^^^^^^^
+
+``colour``
+
+.. currentmodule:: colour
+
+.. autosummary::
+    :toctree: generated/
+
+    XYB_to_XYZ
+    XYZ_to_XYB
+
 YCoCg Colour Encoding
 ^^^^^^^^^^^^^^^^^^^^^
 

@@ -509,3 +509,20 @@ message_box(
     f"values:\n\n\t{JMh}"
 )
 print(colour.XYZ_to_CAM16UCS(XYZ / 100, XYZ_w=XYZ_w / 100, L_A=L_A, Y_b=Y_b))
+
+print("\n")
+
+XYZ = np.array([0.20654008, 0.12197225, 0.05136952])
+message_box(
+    f'Converting to "XYB" colourspace from given "CIE XYZ" tristimulus '
+    f"values:\n\n\t{XYZ}"
+)
+print(colour.XYZ_to_XYB(XYZ))
+
+print("\n")
+
+XYB = np.array([0.01776132, 0.37255189, 0.36786943])
+message_box(
+    f'Converting to "CIE XYZ" tristimulus values from "XYB" colourspace:\n\n\t{XYB}'
+)
+print(colour.XYB_to_XYZ(XYB))
