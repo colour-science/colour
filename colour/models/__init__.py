@@ -980,4 +980,4 @@ del (
     _parameter,
 )
 
-__all__ += ["COLOURSPACE_MODELS_POLAR"]
+__all__ += ["COLOURSPACE_MODELS_POLAR_CONVERSIONS"]
