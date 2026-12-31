@@ -669,6 +669,24 @@ SpectralDistribution_IESTM2714(...,
         ):
             assert getattr(sd_r, attribute) == getattr(sd_t, attribute)
 
+    def test_write_non_ascii(self) -> None:
+        """
+        Test :meth:`colour.io.tm2714.SpectralDistribution_IESTM2714.write`
+        method with non-ASCII and *XML* reserved characters.
+        """
+
+        sd_r = self._sd
+        sd_r.path = os.path.join(self._temporary_directory, "Fluorescent.spdx")
+        sd_r.header.manufacturer = "A & <B>"
+        sd_r.header.laboratory = "Lumière ±2 µm"
+        sd_r.header.comments = "分光分布"
+
+        assert sd_r.write()
+        sd_t = SpectralDistribution_IESTM2714(sd_r.path).read()
+
+        for attribute in ("manufacturer", "laboratory", "comments"):
+            assert getattr(sd_r.header, attribute) == getattr(sd_t.header, attribute)
+
     def test_raise_exception_write(self) -> None:
         """
         Test :func:`colour.io.tm2714.SpectralDistribution_IESTM2714.write`

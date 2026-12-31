@@ -1706,7 +1706,7 @@ class SpectralDistribution_IESTM2714(SpectralDistribution):
                 ET.tostring(root)
             ).toprettyxml()
 
-            with open(self._path, "w") as file:
+            with open(self._path, "w", encoding="utf-8") as file:
                 file.write(xml)
 
             return True
