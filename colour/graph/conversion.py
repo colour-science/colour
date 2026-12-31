@@ -2048,14 +2048,15 @@ def convert(
         Target colour representation, i.e., the target node in the
         automatic colour conversion graph.
     from_reference_scale
-        If *True*, the input value :math:`a` is assumed to be in reference
-        scale (e.g., [0, 100] for CIE XYZ) and will be automatically scaled
-        to scale-1 before conversion using the scale metadata from the first
-        conversion function's type annotations.
+        If *True*, scale :math:`a` from the reference scale to scale-1 using
+        the first conversion function's type annotations. For example, the
+        *CIE Lab* to *CIE XYZ* conversion divides all three *CIE Lab* input
+        components by 100 before conversion.
     to_reference_scale
-        If *True*, the output value will be automatically scaled from scale-1
-        to reference scale (e.g., [0, 100] for CIE XYZ) after conversion using
-        the scale metadata from the last conversion function's type annotations.
+        If *True*, scale the output from scale-1 to the reference scale using
+        the last conversion function's type annotations. For example, the
+        *CIE XYZ* to *CIE Lab* conversion multiplies all three *CIE Lab*
+        output components by 100.
 
     Other Parameters
     ----------------
@@ -2249,7 +2250,7 @@ SDS_ILLUMINANTS["FL2"], XYZ_to_sRGB={"illuminant": illuminant})
                 metadata["domain"]
                 and (scale := next(iter(metadata["domain"].values()))) is not None
             ):
-                a = a / as_float_array(scale)
+                a = a / xp_as_float_array(scale, xp=array_namespace(a), like=a)
 
         # Filtering compatible keyword arguments passed directly and
         # irrespective of any conversion function name.
@@ -2296,7 +2297,7 @@ SDS_ILLUMINANTS["FL2"], XYZ_to_sRGB={"illuminant": illuminant})
                 _lower_order_function(conversion_function)
             )
             if (scale := metadata["range"]) is not None:
-                a = a * as_float_array(scale)
+                a = a * xp_as_float_array(scale, xp=array_namespace(a), like=a)
 
         if conversion_function_name in verbose_kwargs:
             verbose_kwargs[conversion_function_name]["return"] = a
