@@ -89,6 +89,7 @@ conflicts = [[{ group = "jax" }, { group = "torch" }]]
 
 [dependency-groups]
 dev = [
+    "array-api-strict",
     "biblib-simple",
     "coverage",
     "coveralls",
