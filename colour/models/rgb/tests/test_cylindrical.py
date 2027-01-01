@@ -479,6 +479,15 @@ class TestHCL_to_RGB:
             atol=TOLERANCE_ABSOLUTE_TESTS,
         )
 
+    def test_HCL_to_RGB_negative_pi(self, xp: ModuleType) -> None:
+        """Both endpoints of the hue interval represent cyan."""
+
+        xp_assert_close(
+            HCL_to_RGB(xp_as_array([-xp.pi, 2 / 3, 0.5], xp=xp)),
+            [0.0, 1.0, 1.0],
+            atol=TOLERANCE_ABSOLUTE_TESTS,
+        )
+
     def test_n_dimensional_HCL_to_RGB(self, xp: ModuleType) -> None:
         """
         Test :func:`colour.models.rgb.cylindrical.HCL_to_RGB` definition

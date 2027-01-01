@@ -579,7 +579,7 @@ def HCL_to_RGB(HCL: Domain1, gamma: float = 3, Y_0: float = 100) -> Range1:
                 _1_2_3(xp.logical_and(r_p120 < H, xp.pi >= H)),
                 _1_2_3(xp.logical_and(r_n60 <= H, H < 0)),
                 _1_2_3(xp.logical_and(r_n120 <= H, r_n60 > H)),
-                _1_2_3(xp.logical_and(-xp.pi < H, r_n120 > H)),
+                _1_2_3(xp.logical_and(-xp.pi <= H, r_n120 > H)),
             ],
             [
                 tstack(
