@@ -705,9 +705,20 @@ def filter_kwargs(function: Callable, **kwargs: Any) -> dict:
     kwargs = copy(kwargs)
 
     try:
-        args = list(inspect.signature(function).parameters.keys())
+        parameters = inspect.signature(function).parameters.values()
     except ValueError:  # pragma: no cover
         return {}
+
+    args = []
+    for parameter in parameters:
+        if parameter.kind is inspect.Parameter.VAR_KEYWORD:
+            return kwargs
+
+        if parameter.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            args.append(parameter.name)
 
     for key in set(kwargs.keys()) - set(args):
         kwargs.pop(key)
