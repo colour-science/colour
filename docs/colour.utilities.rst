@@ -165,6 +165,7 @@ Array API
     is_non_ndarray
     is_numpy_namespace
     is_jax_namespace
+    is_torch_graph_active
     is_torch_namespace
     is_same_array_namespace
     set_array_api_enabled

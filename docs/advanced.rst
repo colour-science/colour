@@ -144,6 +144,68 @@ When dispatch is enabled, **Colour** inspects the input arrays to determine
 which backend to use. Pass a *JAX* array and the computation runs in *JAX*;
 pass a *PyTorch* tensor and it runs in *PyTorch*.
 
+PyTorch Compilation and CUDA Graphs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the CPU, enable *Array API* dispatch and disable **Colour** caching
+while compiling and calling the function. Match the input precision to
+the **Colour** float dtype (by default, ``torch.float64``) to avoid tracing
+a dtype conversion. The following example compiles
+:func:`colour.temperature.CCT_to_xy_CIE_D` directly. The same settings
+work for :func:`colour.temperature.CCT_to_xy_Kang2002`.
+
+.. code-block:: python
+
+    import torch
+    from colour.temperature import CCT_to_xy_CIE_D
+    from colour.utilities import array_api_enable, caching_enable
+
+    with array_api_enable(True), caching_enable(False):
+        daylight = torch.compile(CCT_to_xy_CIE_D, fullgraph=True, backend="aot_eager")
+        xy = daylight(torch.tensor([4500.0, 8000.0], dtype=torch.float64))
+
+For compositions that need non-strict tracing through *Array API* dispatch,
+use a separate wrapper for each conversion. Pass changing tensors as
+arguments and keep the configuration fixed. Here the observer is sampled
+eagerly and its values are passed into the compiled calculation.
+
+.. code-block:: python
+
+    import torch
+    from colour import XYZ_to_xy, wavelength_to_XYZ
+    from colour.colorimetry import planck_law
+    from colour.utilities import array_api_enable, caching_enable
+
+
+    def blackbody_xy(nm, observer):
+        power = planck_law(nm * 1e-9, 6500)
+        return XYZ_to_xy((observer * power[:, None]).sum(0))
+
+
+    with array_api_enable(True), caching_enable(False):
+        traced = torch.compiler.nonstrict_trace(blackbody_xy)
+        blackbody = torch.compile(
+            lambda nm, observer: traced(nm, observer), fullgraph=True, backend="aot_eager"
+        )
+        nm = torch.tensor([410.0, 560.5, 632.0], dtype=torch.float64)
+        xy = blackbody(nm, wavelength_to_XYZ(nm))
+
+Both examples use ``aot_eager`` to avoid native code generation. CUDA Graph
+capture of spectral recovery, integration and observer interpolation is
+currently unsupported.
+
+Check the input domain before compiling a function or capturing a CUDA
+Graph. Python cannot inspect individual values during replay. Eager calls
+retain their usual exceptions and warnings.
+
+-   :func:`colour.colorimetry.planck_law` returns NaNs for nonpositive
+    wavelengths during graph execution. Valid samples still evaluate.
+-   :func:`colour.temperature.CCT_to_xy_CIE_D` and
+    :func:`colour.temperature.CCT_to_xy_Kang2002` evaluate the same
+    polynomials without issuing Python warnings in the graph. Use
+    temperatures from 4000 to 25000 K for CIE D and 1667 to 25000 K
+    for Kang (2002).
+
 Writing Backend-Aware Functions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
