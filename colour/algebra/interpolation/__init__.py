@@ -120,7 +120,6 @@ from colour.utilities import (
     xp_as_int_array,
     xp_astype,
     xp_reshape,
-    xp_select,
 )
 
 from ._dispatch import (
@@ -389,41 +388,38 @@ def table_interpolation_tetrahedral(V_xyz: ArrayLike, table: ArrayLike) -> NDArr
     fx, fy, fz = i_f[:, 0], i_f[:, 1], i_f[:, 2]
     cx, cy, cz = i_c[:, 0], i_c[:, 1], i_c[:, 2]
 
-    # Look up 8 corner vertices
-    V000 = table[fx, fy, fz]
-    V001 = table[fx, fy, cz]
-    V010 = table[fx, cy, fz]
-    V011 = table[fx, cy, cz]
-    V100 = table[cx, fy, fz]
-    V101 = table[cx, fy, cz]
-    V110 = table[cx, cy, fz]
-    V111 = table[cx, cy, cz]
+    # Step from opposite corners along the largest and smallest axes using flat indices.
+    _, s1, s2, c = table.shape
+    s12 = s1 * s2
+    table_flat = xp_reshape(table, (-1, c), xp=xp)
+    idx_0 = fx * s12 + fy * s2 + fz
+    dx = (cx - fx) * s12
+    dy = (cy - fy) * s2
+    dz = cz - fz
+    idx_1 = idx_0 + dx + dy + dz
 
-    # Expand dimensions for broadcasting
-    x = x[:, None]
-    y = y[:, None]
-    z = z[:, None]
-
-    # Tetrahedral interpolation - select tetrahedron based on position
-    xyz_o = xp_select(
-        [
-            xp.logical_and(x > y, y > z),
-            xp.logical_and(x > z, z >= y),
-            xp.logical_and(z >= x, x > y),
-            xp.logical_and(y >= x, x > z),
-            xp.logical_and(y >= z, z >= x),
-            xp.logical_and(z > y, y >= x),
-        ],
-        [
-            (1 - x) * V000 + (x - y) * V100 + (y - z) * V110 + z * V111,
-            (1 - x) * V000 + (x - z) * V100 + (z - y) * V101 + y * V111,
-            (1 - z) * V000 + (z - x) * V001 + (x - y) * V101 + y * V111,
-            (1 - y) * V000 + (y - x) * V010 + (x - z) * V110 + z * V111,
-            (1 - y) * V000 + (y - z) * V010 + (z - x) * V011 + x * V111,
-            (1 - z) * V000 + (z - y) * V001 + (y - x) * V011 + x * V111,
-        ],
-        xp=xp,
+    # Rank the fractions in two stages, carrying each axis stride alongside.
+    # Ties keep the previous branch order: y >= z when y >= x, and z >= x when x > y.
+    xy = x > y
+    m_xy = xp.where(xy, x, y)
+    n_xy = xp.where(xy, y, x)
+    d_max_xy = xp.where(xy, dx, dy)
+    d_min_xy = xp.where(xy, dy, dx)
+    max_is_xy = xp.where(xy, m_xy > z, m_xy >= z)
+    min_is_z = n_xy > z
+    hi = xp.where(max_is_xy, m_xy, z)[:, None]
+    lo = xp.where(min_is_z, z, n_xy)[:, None]
+    mid = xp.where(max_is_xy, xp.where(min_is_z, n_xy, z), m_xy)[:, None]
+    idx_a = idx_0 + xp.where(max_is_xy, d_max_xy, dz)
+    idx_b = idx_1 - xp.where(min_is_z, dz, d_min_xy)
+    result = (
+        (1 - hi) * table_flat[idx_0]
+        + (hi - mid) * table_flat[idx_a]
+        + (mid - lo) * table_flat[idx_b]
+        + lo * table_flat[idx_1]
     )
+    # NaN fractions lie in no tetrahedron and return zero.
+    xyz_o = xp.where((xp.isnan(x) | xp.isnan(y) | xp.isnan(z))[:, None], 0, result)
 
     return xp_reshape(xyz_o, original_shape, xp=xp)
 
