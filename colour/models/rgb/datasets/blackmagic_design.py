@@ -7,7 +7,9 @@ Define the *Blackmagic Design* *RGB* colourspaces:
 -   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_WIDE_GAMUT`.
 -   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_FILM_GENERATION_1`.
 -   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1`.
+-   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_3`.
 -   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_3`.
+-   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_1`.
 -   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_POCKET_4K_FILM_GENERATION_4`.
 -   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_POCKET_6K_FILM_GENERATION_4`.
 
@@ -18,6 +20,12 @@ References
 1FF5WO2nvI9GEWb4_EntrBoV9ZIuFToZd/view
 -   :cite:`Vegdahl2022` : Vegdahl, N. (2022). Blackmagic Design's Color Spaces.
     https://psychopath.io/post/2022_04_23_blackmagic_design_color_spaces
+-   :cite:`Zenth2020` : Zenth, T. (2020). DaVinci Resolve CIE Chromaticity
+    scope showing BMD 4K Film Gen 3. ACESCentral.
+    https://community.acescentral.com/t/aces-idt-dctl-generator/2566/41
+-   :cite:`ResolveScopeBMD46KFilm` : DaVinci Resolve CIE Chromaticity scope
+    showing BMD 4.6K Film (D65). Blackmagic Design Forum.
+    https://i.imgur.com/lZFoYWt.jpg
 -   :cite:`Toru2024` : Toru. (2024). DaVinci Resolve の Scripting (Python API)
     を使ってクリップの Input Color Space を設定する.
     https://trev16.hatenablog.com/entry/2024/12/07/153700
@@ -59,7 +67,9 @@ __all__ = [
     "RGB_COLOURSPACE_BLACKMAGIC_WIDE_GAMUT",
     "RGB_COLOURSPACE_BLACKMAGIC_FILM_GENERATION_1",
     "RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1",
+    "RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_3",
     "RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_3",
+    "RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_1",
     "RGB_COLOURSPACE_BLACKMAGIC_POCKET_4K_FILM_GENERATION_4",
     "RGB_COLOURSPACE_BLACKMAGIC_POCKET_6K_FILM_GENERATION_4",
 ]
@@ -164,6 +174,54 @@ RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1.__doc__ = """
 References
 ----------
 :cite:`Vegdahl2022`
+"""
+
+
+RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_3: RGB_Colourspace = RGB_Colourspace(
+    "Blackmagic 4K Film Generation 3",
+    [[1.062492, 0.394762], [0.368934, 0.777492], [0.095603, 0.033224]],
+    [0.313544, 0.330476],
+    "Blackmagic 4K Film Generation 3",
+    cctf_encoding=partial(oetf_BlackmagicFilm, method="Blackmagic 4K Film"),
+    cctf_decoding=partial(oetf_inverse_BlackmagicFilm, method="Blackmagic 4K Film"),
+    use_derived_matrix_RGB_to_XYZ=True,
+    use_derived_matrix_XYZ_to_RGB=True,
+)
+RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_3.__doc__ = """
+*Blackmagic 4K Film Generation 3* colourspace.
+
+References
+----------
+:cite:`Vegdahl2022`, :cite:`Zenth2020`
+"""
+
+
+RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_1: RGB_Colourspace = RGB_Colourspace(
+    "Blackmagic 4.6K Film Generation 1",
+    [[0.9175, 0.2983], [0.2982, 1.2835], [0.0756, -0.0860]],
+    CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D65"],
+    "D65",
+    cctf_encoding=partial(
+        oetf_BlackmagicFilm, method="Blackmagic 4.6K Film Generation 1"
+    ),
+    cctf_decoding=partial(
+        oetf_inverse_BlackmagicFilm, method="Blackmagic 4.6K Film Generation 1"
+    ),
+    use_derived_matrix_RGB_to_XYZ=True,
+    use_derived_matrix_XYZ_to_RGB=True,
+)
+RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_1.__doc__ = """
+*Blackmagic 4.6K Film Generation 1* colourspace.
+
+Notes
+-----
+The primaries describe the reference gamut shown in the *DaVinci Resolve* CIE
+Chromaticity scope to four decimal places. Vegdahl's attempt to reproduce the
+*DaVinci Resolve* conversion using a single matrix was inconclusive.
+
+References
+----------
+:cite:`ResolveScopeBMD46KFilm`, :cite:`Vegdahl2022`
 """
 
 
