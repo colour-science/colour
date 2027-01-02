@@ -1203,6 +1203,7 @@ computations are available, expanding to even more computations:
      'Okhsl',
      'Okhsv',
      'Oklab',
+     'oRGB',
      'RGB',
      'XYB',
      'YCbCr',

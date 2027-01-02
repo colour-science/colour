@@ -287,6 +287,7 @@ from .cylindrical import (
     RGB_to_HSV,
 )
 from .hanbury2003 import IHLS_to_RGB, RGB_to_IHLS
+from .orgb import RGB_to_oRGB, oRGB_to_RGB
 from .prismatic import Prismatic_to_RGB, RGB_to_Prismatic
 from .ycbcr import (
     SCALES_YCBCR,
@@ -613,6 +614,10 @@ __all__ += [
 __all__ += [
     "Prismatic_to_RGB",
     "RGB_to_Prismatic",
+]
+__all__ += [
+    "RGB_to_oRGB",
+    "oRGB_to_RGB",
 ]
 __all__ += [
     "WEIGHTS_YCBCR",
