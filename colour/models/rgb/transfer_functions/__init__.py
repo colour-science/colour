@@ -57,7 +57,10 @@ from .arri import (
     log_encoding_ARRILogC4,
 )
 from .blackmagic_design import (
+    CONSTANTS_BLACKMAGIC_FILM,
+    oetf_BlackmagicFilm,
     oetf_BlackmagicFilmGeneration5,
+    oetf_inverse_BlackmagicFilm,
     oetf_inverse_BlackmagicFilmGeneration5,
 )
 from .canon import (
@@ -219,7 +222,9 @@ __all__ += [
     "log_encoding_ARRILogC4",
 ]
 __all__ += [
+    "oetf_BlackmagicFilm",
     "oetf_BlackmagicFilmGeneration5",
+    "oetf_inverse_BlackmagicFilm",
     "oetf_inverse_BlackmagicFilmGeneration5",
 ]
 __all__ += [
@@ -675,6 +680,10 @@ __all__ += [
 OETFS: CanonicalMapping = CanonicalMapping(
     {
         "ARIB STD-B67": oetf_ARIBSTDB67,
+        **{
+            method: partial(oetf_BlackmagicFilm, method=method)
+            for method in CONSTANTS_BLACKMAGIC_FILM
+        },
         "Blackmagic Film Generation 5": oetf_BlackmagicFilmGeneration5,
         "DaVinci Intermediate": oetf_DaVinciIntermediate,
         "ITU-R BT.2020": oetf_BT2020,
@@ -710,6 +719,7 @@ def oetf(
     ----------------
     kwargs
         {:func:`colour.models.oetf_ARIBSTDB67`,
+        :func:`colour.models.oetf_BlackmagicFilm`,
         :func:`colour.models.oetf_BlackmagicFilmGeneration5`,
         :func:`colour.models.oetf_DaVinciIntermediate`,
         :func:`colour.models.oetf_BT2020`,
@@ -747,6 +757,10 @@ def oetf(
 OETF_INVERSES: CanonicalMapping = CanonicalMapping(
     {
         "ARIB STD-B67": oetf_inverse_ARIBSTDB67,
+        **{
+            method: partial(oetf_inverse_BlackmagicFilm, method=method)
+            for method in CONSTANTS_BLACKMAGIC_FILM
+        },
         "Blackmagic Film Generation 5": oetf_inverse_BlackmagicFilmGeneration5,
         "DaVinci Intermediate": oetf_inverse_DaVinciIntermediate,
         "ITU-R BT.2020": oetf_inverse_BT2020,
@@ -783,6 +797,7 @@ def oetf_inverse(
     ----------------
     kwargs
         {:func:`colour.models.oetf_inverse_ARIBSTDB67`,
+        :func:`colour.models.oetf_inverse_BlackmagicFilm`,
         :func:`colour.models.oetf_inverse_BlackmagicFilmGeneration5`,
         :func:`colour.models.oetf_inverse_DaVinciIntermediate`,
         :func:`colour.models.oetf_inverse_BT2020`,
