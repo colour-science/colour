@@ -556,3 +556,20 @@ message_box(
     f'Converting to "CIE XYZ" tristimulus values from "XYB" colourspace:\n\n\t{XYB}'
 )
 print(colour.XYB_to_XYZ(XYB))
+
+
+print("\n")
+
+RGB = np.array([0.45620519, 0.03081071, 0.04091952])
+message_box(
+    f'Converting to "oRGB" colourspace from given "R\'G\'B\'" values:\n\n\t{RGB}'
+)
+print(colour.RGB_to_oRGB(RGB))
+
+print("\n")
+
+oRGB = np.array([0.15915606, -0.00656202, 0.42037055])
+message_box(
+    f'Converting to "R\'G\'B\'" colourspace from given "oRGB" values:\n\n\t{oRGB}'
+)
+print(colour.oRGB_to_RGB(oRGB))

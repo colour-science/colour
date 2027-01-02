@@ -1491,6 +1491,19 @@ HSV Colourspace
 
     [ 0.99603944  0.93246304  0.45620519]
 
+oRGB Colourspace - Bratkova et al. (2009)
+*****************************************
+
+.. code-block:: python
+
+    import colour
+
+    colour.RGB_to_oRGB([0.45620519, 0.03081071, 0.04091952])
+
+.. code-block:: text
+
+    [ 0.15915606 -0.00656202  0.42037055]
+
 IHLS Colourspace
 ****************
 

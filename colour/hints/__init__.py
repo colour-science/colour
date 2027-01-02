@@ -433,6 +433,7 @@ LiteralColourspaceModel = Literal[
     "Yrg",
     "hdr-CIELAB",
     "hdr-IPT",
+    "oRGB",
     "sUCS",
 ]
 

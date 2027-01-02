@@ -1019,6 +1019,19 @@ HSV Colourspace
     HSV_to_RGB
     RGB_to_HSV
 
+oRGB Colourspace - Bratkova et al. (2009)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``colour``
+
+.. currentmodule:: colour
+
+.. autosummary::
+    :toctree: generated/
+
+    RGB_to_oRGB
+    oRGB_to_RGB
+
 HSL Colourspace
 ^^^^^^^^^^^^^^^
 

@@ -202,6 +202,7 @@ COLOURSPACE_MODELS_AXIS_ORDER: CanonicalMapping = CanonicalMapping(
         "Yrg": (1, 2, 0),
         "hdr-CIELAB": (1, 2, 0),
         "hdr-IPT": (1, 2, 0),
+        "oRGB": (1, 2, 0),
     }
 )
 """Colourspace models axis order."""
