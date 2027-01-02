@@ -609,7 +609,13 @@ LiteralLogDecoding = Literal[
 
 LiteralOETF = Literal[
     "ARIB STD-B67",
+    "Blackmagic 4.6K Film Generation 1",
+    "Blackmagic 4.6K Film Generation 3",
+    "Blackmagic 4K Film",
+    "Blackmagic Film Generation 1",
     "Blackmagic Film Generation 5",
+    "Blackmagic Pocket 4K Film Generation 4",
+    "Blackmagic Pocket 6K Film Generation 4",
     "DaVinci Intermediate",
     "ITU-R BT.2020",
     "ITU-R BT.2100 HLG",
@@ -624,7 +630,13 @@ LiteralOETF = Literal[
 
 LiteralOETFInverse = Literal[
     "ARIB STD-B67",
+    "Blackmagic 4.6K Film Generation 1",
+    "Blackmagic 4.6K Film Generation 3",
+    "Blackmagic 4K Film",
+    "Blackmagic Film Generation 1",
     "Blackmagic Film Generation 5",
+    "Blackmagic Pocket 4K Film Generation 4",
+    "Blackmagic Pocket 6K Film Generation 4",
     "DaVinci Intermediate",
     "ITU-R BT.2020",
     "ITU-R BT.2100 HLG",

@@ -5,17 +5,28 @@ Blackmagic Design Colourspaces
 Define the *Blackmagic Design* *RGB* colourspaces:
 
 -   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_WIDE_GAMUT`.
+-   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_FILM_GENERATION_1`.
+-   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1`.
+-   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_3`.
+-   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_POCKET_4K_FILM_GENERATION_4`.
+-   :attr:`colour.models.RGB_COLOURSPACE_BLACKMAGIC_POCKET_6K_FILM_GENERATION_4`.
 
 References
 ----------
 -   :cite:`BlackmagicDesign2021` : Blackmagic Design. (2021). Blackmagic
     Generation 5 Color Science. https://drive.google.com/file/d/\
 1FF5WO2nvI9GEWb4_EntrBoV9ZIuFToZd/view
+-   :cite:`Vegdahl2022` : Vegdahl, N. (2022). Blackmagic Design's Color Spaces.
+    https://psychopath.io/post/2022_04_23_blackmagic_design_color_spaces
+-   :cite:`Toru2024` : Toru. (2024). DaVinci Resolve の Scripting (Python API)
+    を使ってクリップの Input Color Space を設定する.
+    https://trev16.hatenablog.com/entry/2024/12/07/153700
 """
 
 from __future__ import annotations
 
 import typing
+from functools import partial
 
 import numpy as np
 
@@ -26,7 +37,9 @@ if typing.TYPE_CHECKING:
 
 from colour.models.rgb import (
     RGB_Colourspace,
+    oetf_BlackmagicFilm,
     oetf_BlackmagicFilmGeneration5,
+    oetf_inverse_BlackmagicFilm,
     oetf_inverse_BlackmagicFilmGeneration5,
 )
 
@@ -44,6 +57,11 @@ __all__ = [
     "MATRIX_BLACKMAGIC_WIDE_GAMUT_TO_XYZ",
     "MATRIX_XYZ_TO_BLACKMAGIC_WIDE_GAMUT",
     "RGB_COLOURSPACE_BLACKMAGIC_WIDE_GAMUT",
+    "RGB_COLOURSPACE_BLACKMAGIC_FILM_GENERATION_1",
+    "RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1",
+    "RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_3",
+    "RGB_COLOURSPACE_BLACKMAGIC_POCKET_4K_FILM_GENERATION_4",
+    "RGB_COLOURSPACE_BLACKMAGIC_POCKET_6K_FILM_GENERATION_4",
 ]
 
 PRIMARIES_BLACKMAGIC_WIDE_GAMUT: NDArrayFloat = np.array(
@@ -106,4 +124,117 @@ RGB_COLOURSPACE_BLACKMAGIC_WIDE_GAMUT.__doc__ = """
 References
 ----------
 :cite:`BlackmagicDesign2021`
+"""
+
+
+RGB_COLOURSPACE_BLACKMAGIC_FILM_GENERATION_1: RGB_Colourspace = RGB_Colourspace(
+    "Blackmagic Film Generation 1",
+    [[0.917258, 0.250238], [0.283328, 1.707231], [0.085572, -0.07078]],
+    [0.313538, 0.330465],
+    "Blackmagic Film Generation 1",
+    cctf_encoding=partial(oetf_BlackmagicFilm, method="Blackmagic Film Generation 1"),
+    cctf_decoding=partial(
+        oetf_inverse_BlackmagicFilm, method="Blackmagic Film Generation 1"
+    ),
+    use_derived_matrix_RGB_to_XYZ=True,
+    use_derived_matrix_XYZ_to_RGB=True,
+)
+RGB_COLOURSPACE_BLACKMAGIC_FILM_GENERATION_1.__doc__ = """
+*Blackmagic Film Generation 1* colourspace.
+
+References
+----------
+:cite:`Vegdahl2022`
+"""
+
+
+RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1: RGB_Colourspace = RGB_Colourspace(
+    "Blackmagic 4K Film Generation 1",
+    [[0.742225, 0.285898], [0.414011, 1.303536], [0.034208, -0.083318]],
+    [0.313544, 0.330476],
+    "Blackmagic 4K Film Generation 1",
+    cctf_encoding=partial(oetf_BlackmagicFilm, method="Blackmagic 4K Film"),
+    cctf_decoding=partial(oetf_inverse_BlackmagicFilm, method="Blackmagic 4K Film"),
+    use_derived_matrix_RGB_to_XYZ=True,
+    use_derived_matrix_XYZ_to_RGB=True,
+)
+RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1.__doc__ = """
+*Blackmagic 4K Film Generation 1* colourspace.
+
+References
+----------
+:cite:`Vegdahl2022`
+"""
+
+
+RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_3: RGB_Colourspace = RGB_Colourspace(
+    "Blackmagic 4.6K Film Generation 3",
+    [[0.860829, 0.368869], [0.328213, 0.615591], [0.078252, -0.023256]],
+    CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D65"],
+    "D65",
+    cctf_encoding=partial(
+        oetf_BlackmagicFilm, method="Blackmagic 4.6K Film Generation 3"
+    ),
+    cctf_decoding=partial(
+        oetf_inverse_BlackmagicFilm, method="Blackmagic 4.6K Film Generation 3"
+    ),
+    use_derived_matrix_RGB_to_XYZ=True,
+    use_derived_matrix_XYZ_to_RGB=True,
+)
+RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_3.__doc__ = """
+*Blackmagic 4.6K Film Generation 3* colourspace.
+
+References
+----------
+:cite:`Vegdahl2022`
+"""
+
+
+RGB_COLOURSPACE_BLACKMAGIC_POCKET_4K_FILM_GENERATION_4: RGB_Colourspace = (
+    RGB_Colourspace(
+        "Blackmagic Pocket 4K Film Generation 4",
+        [[0.717722, 0.317118], [0.228041, 0.861569], [0.100584, -0.082045]],
+        CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D65"],
+        "D65",
+        cctf_encoding=partial(
+            oetf_BlackmagicFilm, method="Blackmagic Pocket 4K Film Generation 4"
+        ),
+        cctf_decoding=partial(
+            oetf_inverse_BlackmagicFilm, method="Blackmagic Pocket 4K Film Generation 4"
+        ),
+        use_derived_matrix_RGB_to_XYZ=True,
+        use_derived_matrix_XYZ_to_RGB=True,
+    )
+)
+RGB_COLOURSPACE_BLACKMAGIC_POCKET_4K_FILM_GENERATION_4.__doc__ = """
+*Blackmagic Pocket 4K Film Generation 4* colourspace.
+
+References
+----------
+:cite:`Vegdahl2022`
+"""
+
+
+RGB_COLOURSPACE_BLACKMAGIC_POCKET_6K_FILM_GENERATION_4: RGB_Colourspace = (
+    RGB_Colourspace(
+        "Blackmagic Pocket 6K Film Generation 4",
+        PRIMARIES_BLACKMAGIC_WIDE_GAMUT,
+        CCS_ILLUMINANTS["CIE 1931 2 Degree Standard Observer"]["D65"],
+        "D65",
+        cctf_encoding=partial(
+            oetf_BlackmagicFilm, method="Blackmagic Pocket 6K Film Generation 4"
+        ),
+        cctf_decoding=partial(
+            oetf_inverse_BlackmagicFilm, method="Blackmagic Pocket 6K Film Generation 4"
+        ),
+        use_derived_matrix_RGB_to_XYZ=True,
+        use_derived_matrix_XYZ_to_RGB=True,
+    )
+)
+RGB_COLOURSPACE_BLACKMAGIC_POCKET_6K_FILM_GENERATION_4.__doc__ = """
+*Blackmagic Pocket 6K Film Generation 4* colourspace.
+
+References
+----------
+:cite:`BlackmagicDesign2021`, :cite:`Toru2024`
 """

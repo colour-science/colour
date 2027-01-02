@@ -542,6 +542,11 @@ RGB Colourspaces
     RGB_COLOURSPACE_ARRI_WIDE_GAMUT_4
     RGB_COLOURSPACE_BEST_RGB
     RGB_COLOURSPACE_BETA_RGB
+    RGB_COLOURSPACE_BLACKMAGIC_46K_FILM_GENERATION_3
+    RGB_COLOURSPACE_BLACKMAGIC_4K_FILM_GENERATION_1
+    RGB_COLOURSPACE_BLACKMAGIC_FILM_GENERATION_1
+    RGB_COLOURSPACE_BLACKMAGIC_POCKET_4K_FILM_GENERATION_4
+    RGB_COLOURSPACE_BLACKMAGIC_POCKET_6K_FILM_GENERATION_4
     RGB_COLOURSPACE_BLACKMAGIC_WIDE_GAMUT
     RGB_COLOURSPACE_BT2020
     RGB_COLOURSPACE_BT470_525
@@ -689,6 +694,7 @@ Opto-Electronic Transfer Functions
     :toctree: generated/
 
     oetf_ARIBSTDB67
+    oetf_BlackmagicFilm
     oetf_BlackmagicFilmGeneration5
     oetf_BT2020
     oetf_BT2100_HLG
@@ -700,6 +706,7 @@ Opto-Electronic Transfer Functions
     oetf_H273_Log
     oetf_H273_LogSqrt
     oetf_inverse_ARIBSTDB67
+    oetf_inverse_BlackmagicFilm
     oetf_inverse_BlackmagicFilmGeneration5
     oetf_inverse_BT2020
     oetf_inverse_BT2100_HLG
